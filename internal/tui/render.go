@@ -69,6 +69,7 @@ func (a *App) render() {
 	}
 
 	clear(a.sections[:])
+	a.focusRow = rect{}
 	if showLeft {
 		if a.data != nil && a.data.partial {
 			a.sectionLayout(lw, contentH)
@@ -198,14 +199,10 @@ func secs(f float64) string {
 // ---------------------------------------------------------------------
 
 func (a *App) listTitle(p panelID) string {
-	if a.data != nil && a.data.partial && a.data.panel != p {
-		label := fmt.Sprintf("[%d] %s", a.panelNum(p), a.panelTitle(p))
-		if a.lists[p].filter != "" {
-			label += " · /" + a.lists[p].filter
-		}
-		return label
+	t := fmt.Sprintf("%s (%d)", a.panelTitle(p), a.count(p))
+	if a.focusRow.h == 0 || p != a.focus {
+		t = fmt.Sprintf("[%d] %s", a.panelNum(p), t)
 	}
-	t := fmt.Sprintf("[%d] %s (%d)", a.panelNum(p), a.panelTitle(p), a.count(p))
 	if p == pProcs {
 		if a.treeMode {
 			t += " · " + a.tr("tui.tree")
@@ -2011,7 +2008,7 @@ func (a *App) drawBottom() {
 	case a.focus == pProcs:
 		hints = [][2]string{{"↑↓", a.tr("tui.hint.select")}, {"Enter", a.tr("tui.hint.details")}, {"/", a.tr("tui.hint.filter")}, {"s", a.tr("tui.hint.sort")}, {"t", a.tr("tui.tree")}, {"K", a.tr("tui.hint.kernel")}, {"y/c", a.tr("tui.hint.copy")}}
 	default:
-		hints = [][2]string{{"↑↓", a.tr("tui.hint.select")}, {fmt.Sprintf("1-%d/Tab", min(len(a.visible()), 9)), a.tr("tui.hint.panels")}, {"Enter", a.tr("tui.hint.details")}, {"/", a.tr("tui.hint.filter")}, {"r", a.tr("tui.hint.scan")}, {"y/c", a.tr("tui.hint.copy")}, {"v", a.tr("tui.hint.plain")}}
+		hints = [][2]string{{"↑↓", a.tr("tui.hint.select")}, {a.panelKeysHint() + "/Tab", a.tr("tui.hint.panels")}, {"Enter", a.tr("tui.hint.details")}, {"/", a.tr("tui.hint.filter")}, {"r", a.tr("tui.hint.scan")}, {"y/c", a.tr("tui.hint.copy")}, {"v", a.tr("tui.hint.plain")}}
 	}
 	hints = append(hints, [2]string{"m", a.tr("tui.hint.mouse")}, [2]string{"L", a.tr("tui.hint.lang")}, [2]string{"?", a.tr("tui.hint.help")}, [2]string{"q", a.tr("tui.hint.quit")})
 	cx := 0
@@ -2046,6 +2043,13 @@ func (a *App) drawBottom() {
 	if rw > 0 {
 		s.Text(a.w-rw, y, rw, right, rst)
 	}
+}
+
+func (a *App) panelKeysHint() string {
+	if n := len(a.visible()); n < 10 {
+		return fmt.Sprintf("1–%d", n)
+	}
+	return "1–9, 0"
 }
 
 // helpLines — справка по клавишам: клавиша и ключ каталога описания.
@@ -2109,7 +2113,7 @@ func (a *App) drawHelp() {
 		}
 		k := hl[0]
 		if k == "1 … N" {
-			k = fmt.Sprintf("1 … %d", len(a.visible())) // число панелей зависит от fail2ban
+			k = a.panelKeysHint()
 		}
 		s.Text(x+4, row, 26, k, stKey)
 		s.Text(x+31, row, w-33, a.tr(hl[1]), stNormal)

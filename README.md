@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 To install a specific version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.1 bash
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.2 bash
 ```
 
 What the installer does:
@@ -100,7 +100,11 @@ This is the main way to work. Connect to the server over SSH and type:
 serversecuritygo
 ```
 
-**Server status** opens first. Select a row and press `Enter` to inspect it. The seven sections are Overview, Processes, Network, Security, Resources, History and Scanner. The left column lists the panels in the active section. Panel numbers depend on enabled data sources. Use `Tab` to reach panels above ten. In the web dashboard, select a section and then a tab. A direct link such as `#tab=metrics` still opens that tab.
+**Server status** opens first. Select a row and press `Enter` to inspect it. The seven sections are Overview, Processes, Network, Security, Resources, History and Scanner.
+
+Panels are numbered consecutively in section order. A `›` marks the selected panel in the list. The Network section shows `[4] Network`, `[5] Ports`, `[6] Network load` and `[7] UFW`. When network load monitoring is off, UFW becomes panel 6. Use `Tab` and `Shift+Tab` to follow the same order and reach panels beyond ten.
+
+In the web dashboard, select a section and then a tab. A direct link such as `#tab=metrics` still opens that tab.
 
 Brief, Standard and Detailed views keep HIGH and CRITICAL counts and coverage gaps visible. **HIGH and above** includes CRITICAL. Process filters are kept separately for suspicious and all processes during the session. A selected process retains its identity when sorting changes. The interface reports when it disappears from the snapshot.
 
@@ -567,7 +571,7 @@ Update and rollback restart and health-check the service only if it was active b
 
 ```bash
 /opt/serversecuritygo/scripts/update.sh            # to the latest release
-/opt/serversecuritygo/scripts/update.sh v1.2.1     # to a specific version
+/opt/serversecuritygo/scripts/update.sh v1.2.2     # to a specific version
 /opt/serversecuritygo/scripts/rollback.sh          # return to the version before the last update
 /opt/serversecuritygo/scripts/logs.sh              # journal (last 100 lines, then follow)
 /opt/serversecuritygo/scripts/logs.sh -p warning --since today
