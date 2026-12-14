@@ -4,17 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Zagorsky17/ServerSecurityGo/internal/config"
-	"github.com/Zagorsky17/ServerSecurityGo/internal/detect"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Zagorsky17/ServerSecurityGo/internal/config"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/detect"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/fakeproc"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/history"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/report"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/scanner"
 )
 
 // TestScanTableEscapes: таблица scan не передаёт в терминал
@@ -292,5 +295,36 @@ func TestUnpackagedAcceptanceRequiresExactExplicitRule(t *testing.T) {
 		if !found {
 			t.Fatal("missing unpackaged file")
 		}
+	}
+}
+
+func TestHTTPFailureWaitsForFinalFlush(t *testing.T) {
+	root := t.TempDir()
+	proc, host, err := fakeproc.Demo(time.Now()).Write(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist, err := history.Open(history.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New(scanner.Options{FS: fakeproc.NewFS(proc, host), History: hist, Detect: detect.DefaultConfig(), Logger: log})
+	cfg := config.Default()
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.TLSCert = filepath.Join(root, "absent.crt")
+	cfg.TLSKey = filepath.Join(root, "absent.key")
+	stopped := make(chan struct{})
+	flushErr := errors.New("flush")
+	err = run(sc, nil, nil, nil, cfg, log, func() error {
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("worker still running")
+		}
+		return errors.Join(flushErr, hist.Flush(time.Now()))
+	}, func(ctx context.Context) { <-ctx.Done(); time.Sleep(10 * time.Millisecond); close(stopped) })
+	if !errors.Is(err, flushErr) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("shutdown errors lost: %v", err)
 	}
 }

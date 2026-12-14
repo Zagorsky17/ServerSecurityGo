@@ -20,7 +20,8 @@ type agg struct {
 
 // Input — данные одного сканирования для отчёта.
 type Input struct {
-	Now time.Time
+	Incomplete bool
+	Now        time.Time
 	// Sockets — сокеты снимка (их уже прочитал сканер).
 	Sockets []model.Socket
 	// Dropped — сколько сокетов не вошло в предел SSG_NET_MAX_SOCKETS.
@@ -153,7 +154,7 @@ func (m *Monitor) Build(in Input) *model.NetLoadReport {
 		}
 	}
 
-	rep := &model.NetLoadReport{Time: in.Now, Listen: []model.PortLoad{}, TopSources: []model.SourceLoad{},
+	rep := &model.NetLoadReport{Time: in.Now, Incomplete: in.Incomplete, Listen: []model.PortLoad{}, TopSources: []model.SourceLoad{},
 		Truncated: in.Dropped > 0, Dropped: in.Dropped, Active: []string{}, TrustedNets: m.opt.TrustedRaw}
 	for _, p := range listen {
 		rep.Listen = append(rep.Listen, *p)
@@ -209,6 +210,7 @@ func (m *Monitor) Build(in Input) *model.NetLoadReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rep.Counters, rep.Conntrack = m.counters, m.conntrack
+	rep.Incomplete = rep.Incomplete || rep.Truncated || rep.Counters.Time.IsZero() || len(rep.Counters.Missing) > 0
 	base, hasBase := m.connBase(in.Now, incoming)
 	rep.Baseline = hasBase
 	m.connFindings = m.checkConns(rep, all, incoming, base, hasBase)
@@ -291,20 +293,18 @@ func (m *Monitor) connBase(now time.Time, cur int) (float64, bool) {
 	return float64(vals[len(vals)/2]), true
 }
 
-// streakOK — условие держится нужное число сканирований подряд.
-// Вызывается под m.mu.
-func (m *Monitor) streakOK(key string, active bool, need int) bool {
-	if !active {
-		delete(m.streak, key)
-		return false
-	}
-	m.streak[key]++
-	return m.streak[key] >= need
-}
-
 // checkConns — признаки по таблицам сокетов. Вызывается под m.mu.
 func (m *Monitor) checkConns(rep *model.NetLoadReport, sources []model.SourceLoad, incoming int, base float64, hasBase bool) []model.SystemFinding {
 	var out []model.SystemFinding
+	previous := m.streak
+	m.streak = make(map[string]int)
+	streakOK := func(key string, active bool, need int) bool {
+		if !active {
+			return false
+		}
+		m.streak[key] = min(previous[key]+1, need)
+		return m.streak[key] >= need
+	}
 	seen := map[string]bool{}
 	// SYN-флуд и переполнение очереди accept — по портам.
 	for _, p := range rep.Listen {
@@ -314,7 +314,7 @@ func (m *Monitor) checkConns(rep *model.NetLoadReport, sources []model.SourceLoa
 			backlog = m.counters.MaxSynBacklog
 		}
 		flood := p.HalfOpen >= halfOpenMin && backlog > 0 && float64(p.HalfOpen) >= halfOpenShare*float64(backlog)
-		if m.streakOK(IDSynFlood+"|"+path, flood, m.streakNeed(connStreak)) && !seen[IDSynFlood] {
+		if streakOK(IDSynFlood+"|"+path, flood, m.streakNeed(connStreak)) && !seen[IDSynFlood] {
 			risk := model.RiskMedium
 			if backlog > 0 && float64(p.HalfOpen) >= halfOpenHigh*float64(backlog) {
 				risk = model.RiskHigh
@@ -326,7 +326,7 @@ func (m *Monitor) checkConns(rep *model.NetLoadReport, sources []model.SourceLoa
 					i18n.T("ev.net_sources", strconv.Itoa(p.Sources))}))
 		}
 		over := p.Backlog > 0 && float64(p.AcceptQueue) >= acceptQueueShare*float64(p.Backlog)
-		if m.streakOK(IDListenOver+"|"+path, over, m.streakNeed(connStreak)) {
+		if streakOK(IDListenOver+"|"+path, over, m.streakNeed(connStreak)) {
 			out = append(out, m.newFinding(IDListenOver, model.RiskMedium, path,
 				i18n.T("rule.net_listen_overflow.title_port", strconv.Itoa(p.Port)),
 				[]i18n.Msg{i18n.T("ev.net_accept_queue", strconv.Itoa(p.AcceptQueue), strconv.Itoa(p.Backlog), portOwner(p))}))
@@ -345,10 +345,9 @@ func (m *Monitor) checkConns(rep *model.NetLoadReport, sources []model.SourceLoa
 		if s.Subnet {
 			limit *= privateFactor // подсеть: порог в четыре раза выше
 			if s.Conns <= limit || s.Addresses < subnetAddrs {
-				m.streakOK(IDConnFloodNet+"|"+s.Addr, false, m.streakNeed(connStreak))
 				continue
 			}
-			if m.streakOK(IDConnFloodNet+"|"+s.Addr, true, m.streakNeed(connStreak)) {
+			if streakOK(IDConnFloodNet+"|"+s.Addr, true, m.streakNeed(connStreak)) {
 				out = append(out, m.newFinding(IDConnFloodNet, model.RiskMedium, s.Addr,
 					i18n.T(titleKeys[IDConnFloodNet], s.Addr, strconv.Itoa(s.Conns)),
 					[]i18n.Msg{i18n.T("ev.net_subnet", s.Addr, strconv.Itoa(s.Conns), strconv.Itoa(s.Addresses), portsText(s.Ports))}))
@@ -356,10 +355,9 @@ func (m *Monitor) checkConns(rep *model.NetLoadReport, sources []model.SourceLoa
 			continue
 		}
 		if s.Conns <= limit {
-			m.streakOK(IDConnFloodIP+"|"+s.Addr, false, m.streakNeed(connStreak))
 			continue
 		}
-		if m.streakOK(IDConnFloodIP+"|"+s.Addr, true, m.streakNeed(connStreak)) {
+		if streakOK(IDConnFloodIP+"|"+s.Addr, true, m.streakNeed(connStreak)) {
 			risk := model.RiskLow
 			if s.Conns > 5*limit {
 				risk = model.RiskMedium
@@ -378,7 +376,7 @@ func (m *Monitor) checkConns(rep *model.NetLoadReport, sources []model.SourceLoa
 	}
 	// Наплыв соединений: абсолютный порог и «в N раз больше обычного».
 	surge := hasBase && incoming >= connSurge && float64(incoming) >= m.opt.SurgeFactor*base
-	if m.streakOK(IDConnSurge, surge, m.streakNeed(surgeStreak)) {
+	if streakOK(IDConnSurge, surge, m.streakNeed(surgeStreak)) {
 		out = append(out, m.newFinding(IDConnSurge, model.RiskLow, "net",
 			i18n.T(titleKeys[IDConnSurge], strconv.Itoa(incoming)),
 			[]i18n.Msg{i18n.T("ev.net_surge", strconv.Itoa(incoming), strconv.FormatFloat(base, 'f', 0, 64),

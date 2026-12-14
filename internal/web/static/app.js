@@ -644,6 +644,10 @@ function lineChart(boxId, series, title) {
   box.replaceChildren(root);
 }
 
+function currentMetric(sample, key, value) {
+  return !sample || sample.stale || sample.missing?.includes(key) ? '—' : fmtMetric(value);
+}
+
 function renderMetrics() {
   const m = state.metrics;
   if (!m) return;
@@ -654,7 +658,9 @@ function renderMetrics() {
     : tr('web.metrics.empty');
   const notes = [m.container ? tr('web.metrics.container') : (m.vm ? tr('web.metrics.vm') : tr('web.metrics.bare'))];
   if (!m.psi) notes.push(tr('web.metrics.no_psi'));
-  if (now) notes.push(tr('web.metrics.uptime', fmtDur(Math.round(now.uptimeSec / 60) * 60)));
+  if (m.stale) notes.push(tr('web.data_stale'));
+  if (now?.missing?.length) notes.push(tr('warn.metric_missing', now.missing.join(', ')));
+  if (now && !now.missing?.includes('uptime')) notes.push(tr('web.metrics.uptime', fmtDur(Math.round(now.uptimeSec / 60) * 60)));
   $('m-notes').textContent = notes.join(' · ');
   $('m-card-psi').classList.toggle('hidden', !m.psi);
 
@@ -679,7 +685,7 @@ function renderMetrics() {
   });
   renderTable('t-metrics', [
     { t: tr('web.col.check'), v: (r) => r.name, r: (r) => r.name },
-    { t: tr('web.metrics.now'), v: (r) => r.now, r: (r) => fmtMetric(r.now), c: 'num', desc: true },
+    { t: tr('web.metrics.now'), v: (r) => r.now, r: (r) => currentMetric(m.stale ? null : now, r.key, r.now), c: 'num', desc: true },
     { t: tr('web.metrics.avg'), v: (r) => r.avg, r: (r) => fmtMetric(r.avg), c: 'num', desc: true },
     { t: tr('web.metrics.max'), v: (r) => r.max, r: (r) => fmtMetric(r.max), c: 'num', desc: true },
   ], rows, null, tr('web.metrics.empty'));
@@ -744,6 +750,7 @@ function renderNetload() {
   const suspected = alerts.includes('net_ddos_suspected');
   state_.replaceChildren(alerts.length
     ? h('span', { class: suspected ? 'st st-fail' : 'st st-warn' }, tr('web.netload.alerts', alerts.join(', ')))
+    : n.incomplete ? h('span', { class: 'st st-warn' }, tr('web.overview.incomplete'))
     : h('span', { class: 'st st-pass' }, tr('web.netload.ok')));
   const half = (n.listen || []).reduce((a, p) => a + p.halfOpen, 0);
   const conns = (n.listen || []).reduce((a, p) => a + p.established, 0);
@@ -779,8 +786,8 @@ function renderNetload() {
   const c = n.counters || {};
   renderTable('t-nl-counters', [
     { t: tr('web.col.check'), v: (row) => row.name, r: (row) => row.name },
-    { t: tr('web.metrics.now'), v: (row) => row.value, r: (row) => fmtMetric(row.value), c: 'num', desc: true },
-  ], NET_COUNTERS.map(([key, get]) => ({ name: label(METRIC_NAMES, key), value: get(c) || 0 }))
+    { t: tr('web.metrics.now'), v: (row) => row.value, r: (row) => currentMetric(state.status?.metrics?.stale ? null : c, row.key, row.value), c: 'num', desc: true },
+  ], NET_COUNTERS.map(([key, get]) => ({ key, name: label(METRIC_NAMES, key), value: get(c) || 0 }))
     .concat(n.conntrack ? [{ name: label(METRIC_NAMES, 'net_conntrack'), value: n.conntrack.percent }] : []),
   null, tr('web.netload.empty'));
 }
@@ -1083,6 +1090,8 @@ function renderSummary() {
   const host = s.host;
   $('hostline').textContent = tr('web.hostline', host.hostname, host.os || 'Linux', host.kernel || '?') + (s.demo ? ' · ' + tr('web.demo') : '');
   $('scaninfo').textContent = tr('web.scaninfo', fmtTime(s.time), s.durationMs, s.interval);
+  if (s.journal?.enabled) $('scaninfo').textContent += ' · ' + tr('journal.last') + ' ' + fmtTime(s.journal.lastWrite);
+  $('scaninfo').title = (s.sources || []).map(x => tx(x.name) + ' · ' + fmtTime(x.time)).join('\n');
   const by = s.stats.byRisk;
   const badge = (n, r) => { const b = riskBadge(r); b.textContent = n; return b; };
   $('summary').replaceChildren(
@@ -1106,8 +1115,8 @@ function renderSummary() {
       h('div', { class: 'lbl' }, tr('web.stat.netload'))) : '',
     // Карточка метрик — только когда служба их собирает.
     s.metrics && s.metrics.ready ? h('div', { class: 'stat', onclick: () => switchTab('metrics') }, h('div', { class: 'num' },
-      fmtMetric(s.metrics.cpu) + ' / ' + fmtMetric(s.metrics.mem),
-      s.metrics.vm ? h('span', { class: s.metrics.stealOver ? 'st st-warn' : 'muted' }, ' · ' + fmtMetric(s.metrics.steal)) : ''),
+      currentMetric(s.metrics, 'cpu', s.metrics.cpu) + ' / ' + currentMetric(s.metrics, 'mem', s.metrics.mem),
+      s.metrics.vm ? h('span', { class: s.metrics.stealOver ? 'st st-warn' : 'muted' }, ' · ' + currentMetric(s.metrics, 'steal', s.metrics.steal)) : ''),
       h('div', { class: 'lbl' }, tr('web.stat.metrics'))) : '',
   );
   const banner = $('banner');
@@ -1184,7 +1193,7 @@ async function refresh() {
     state.csrf = state.status.csrf;
     if (!state.status.ready) {
       $('hostline').textContent = (state.status.warnings || []).map(tx).join(' · ') || tr('web.first_scan');
-      setTimeout(refresh, 1500);
+      setTimeout(autoRefresh, 1500);
       return;
     }
     // fail2ban удалили (или вкладка запомнилась с другого сервера): раздела
@@ -1226,9 +1235,13 @@ function showTab(tab) {
 }
 
 let timer = null;
+function autoRefresh() {
+  if (timer !== null && !document.hidden && $('modal').classList.contains('hidden')) refresh();
+}
+
 function setRefresh(sec) {
   clearInterval(timer);
-  if (sec > 0) timer = setInterval(() => { if ($('modal').classList.contains('hidden')) refresh(); }, sec * 1000);
+  timer = sec > 0 ? setInterval(autoRefresh, sec * 1000) : null;
   try { localStorage.setItem('ssg.refresh', String(sec)); } catch (_) { /* приватный режим */ }
 }
 
@@ -1301,6 +1314,7 @@ async function init() {
   try { sec = Number(localStorage.getItem('ssg.refresh') ?? 10); } catch (_) { /* приватный режим */ }
   $('refresh').value = String(sec);
   $('refresh').addEventListener('change', (e) => setRefresh(Number(e.target.value)));
+  document.addEventListener('visibilitychange', autoRefresh);
   setRefresh(sec);
 
   // Вкладку можно задать ссылкой: #tab=net

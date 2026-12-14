@@ -477,3 +477,45 @@ func TestHumanBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstOOMAfterIdle(t *testing.T) {
+	f := baseFiles()
+	f["vmstat"] = "oom_kill 0\n"
+	root := fakeProc(t, f)
+	c := New(Options{ProcRoot: root, HostRoot: root})
+	now := time.Now()
+	for i, raw := range []string{"0", "0", "invalid", "1", "2"} {
+		writeProcFiles(t, root, map[string]string{"vmstat": "oom_kill " + raw + "\n"})
+		if _, err := c.Collect(now.Add(time.Duration(i) * time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := findingByID(c.Findings(), "oom_recent"); ok != (i >= 3) {
+			t.Fatalf("step %d, oom_recent=%v", i, ok)
+		}
+	}
+}
+
+func TestMissingAndStaleSamples(t *testing.T) {
+	files := baseFiles()
+	delete(files, "meminfo")
+	files["loadavg"] = "NaN 1 1"
+	delete(files, "pressure/io")
+	root := fakeProc(t, files)
+	c := New(Options{ProcRoot: root, HostRoot: root, Interval: time.Second})
+	if _, err := c.Collect(time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	v := c.View(RangeHour)
+	if !v.Stale || !c.Brief().Stale {
+		t.Fatal("stale sample")
+	}
+	for _, k := range []string{KeyMem, KeySwap, KeyLoad1, KeyPSIIO} {
+		if _, ok := v.Series[k]; ok {
+			t.Fatalf("invalid value %s", k)
+		}
+	}
+	writeProcFiles(t, root, map[string]string{"stat": "corrupt"})
+	if _, err := c.Collect(time.Now()); err == nil || !c.Brief().Stale {
+		t.Fatal("corrupt stat refreshed sample")
+	}
+}

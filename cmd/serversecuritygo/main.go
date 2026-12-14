@@ -267,7 +267,7 @@ func cmdServe(args []string) error {
 	if mc != nil {
 		bg = append(bg, mc.Run)
 	}
-	return run(sc, srv, srv.LocalHandler(), connCtx, cfg, log, func() { _ = hist.Flush(time.Now()) }, bg...)
+	return run(sc, srv, srv.LocalHandler(), connCtx, cfg, log, func() error { return hist.Flush(time.Now()) }, bg...)
 }
 
 // Каталог состояния пуст для разовых проверок: файлы службы не изменяются.
@@ -322,8 +322,8 @@ func netMonitor(cfg config.Config, det detect.Config, mc *metrics.Collector) *ne
 // SIGINT/SIGTERM.
 // connCtx (может быть nil) — http.Server.ConnContext для TCP-панели.
 // bg — фоновые задачи (аудит): получают тот же контекст, при остановке
-// их завершения ждём до 5 секунд, чтобы не оборвать запись состояния.
-func run(sc *scanner.Scanner, handler, local http.Handler, connCtx func(context.Context, net.Conn) context.Context, cfg config.Config, log *slog.Logger, onStop func(), bg ...func(context.Context)) error {
+// их завершения ждём до записи состояния. Через 5 секунд предупреждаем о задержке.
+func run(sc *scanner.Scanner, handler, local http.Handler, connCtx func(context.Context, net.Conn) context.Context, cfg config.Config, log *slog.Logger, onStop func() error, bg ...func(context.Context)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -353,9 +353,8 @@ func run(sc *scanner.Scanner, handler, local http.Handler, connCtx func(context.
 		}
 	}
 
-	go sc.Run(ctx)
 	var wg sync.WaitGroup
-	for _, f := range bg {
+	for _, f := range append(bg, sc.Run) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -398,33 +397,33 @@ func run(sc *scanner.Scanner, handler, local http.Handler, connCtx func(context.
 		log.Info(i18n.S("log.panel_off"), "socket", cfg.SocketPath)
 	}
 
+	var runErr error
 	select {
 	case <-ctx.Done():
 		log.Info(i18n.S("log.stop_signal"))
-	case err := <-errCh:
-		if err != nil {
-			return err
-		}
+	case runErr = <-errCh:
 	}
 	stop() // при ошибке HTTP-сервера контекст ещё не отменён
 	shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if httpSrv != nil {
-		_ = httpSrv.Shutdown(shCtx)
+		runErr = errors.Join(runErr, httpSrv.Shutdown(shCtx))
 	}
 	if localSrv != nil {
-		_ = localSrv.Shutdown(shCtx)
+		runErr = errors.Join(runErr, localSrv.Shutdown(shCtx))
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-shCtx.Done():
+		log.Warn(i18n.S("log.stop_timeout"))
+		<-done
 	}
 	if onStop != nil {
-		onStop()
+		runErr = errors.Join(runErr, onStop())
 	}
-	return nil
+	return runErr
 }
 
 // listenSocket открывает Unix-сокет с правами 0600 в каталоге 0700.
@@ -598,6 +597,7 @@ func runScan(args []string) (int, error) {
 	hist, _ := history.Open(history.Options{CPUThreshold: cfg.CPUThreshold, MemThreshold: cfg.MemThreshold})
 	pfs := procfs.New(cfg.ProcRoot, cfg.HostRoot)
 	pfs.MaxFiles = cfg.MaxFiles
+	pfs.MaxSockets = cfg.NetMaxSockets
 	rk := rootkit.New(rootkit.Options{ProcRoot: cfg.ProcRoot, HostRoot: cfg.HostRoot, StateDir: cfg.DataDir, ReadOnly: true, Interval: cfg.RootkitInterval})
 	ir := integrityRunner(cfg, detCfg, true)
 	fi := fileInventory(cfg, true)
@@ -605,12 +605,16 @@ func runScan(args []string) (int, error) {
 	if *full {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		var wg sync.WaitGroup
-		for _, run := range []func(){func() { _ = rk.Sweep(ctx) }, func() { _ = ir.Check(ctx) }, func() { fi.RunOnce(ctx) }} {
-			wg.Add(1)
-			go func(f func()) { defer wg.Done(); f() }(run)
+		_ = rk.Sweep(ctx)
+		if ctx.Err() == nil {
+			fi.RunOnce(ctx)
 		}
-		wg.Wait()
+		if ctx.Err() == nil {
+			_ = ir.Check(ctx)
+		}
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 	}
 	sc := scanner.New(scanner.Options{FS: pfs, Detect: detCfg, History: hist, Interval: cfg.ScanInterval, Logger: newLogger("error"), Advanced: advancedCheck, LogDays: cfg.LogDays, Auth: authCollector(cfg, true), Inventory: fi, Rootkit: rk, Integrity: ir})
 	attachSelfCheck(sc, cfg, "", newLogger("error"), false)

@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -25,9 +27,21 @@ jobs:
           GOOS=linux GOARCH=arm64 govulncheck ./...
       - run: go test -race ./...
       - run: make build-linux VERSION=${GITHUB_REF_NAME}
+      - uses: actions/attest@v4
+        id: provenance
+        with:
+          subject-path: dist/serversecuritygo-linux-*
+          create-storage-record: false
       - name: Публикация
         env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/serversecuritygo-linux-amd64 dist/serversecuritygo-linux-arm64 dist/SHA256SUMS \
+          cp "$BUNDLE" dist/provenance.json
+          for asset in dist/serversecuritygo-linux-*; do
+            gh attestation verify "$asset" --bundle dist/provenance.json --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "$GITHUB_REF" \
+              --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+          done
+          gh release create "$GITHUB_REF_NAME" dist/serversecuritygo-linux-amd64 dist/serversecuritygo-linux-arm64 dist/SHA256SUMS dist/provenance.json \
             --title "$GITHUB_REF_NAME" --generate-notes

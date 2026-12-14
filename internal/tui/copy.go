@@ -138,6 +138,13 @@ func (a *App) procCopyItems(add func(key, v string)) {
 	if !ok {
 		return
 	}
+	if a.data.partial && p.Cmdline == "" {
+		a.ensureDetail(p.Key)
+		if a.detail != nil && a.detail.Process != nil {
+			p.Cmdline = a.detail.Process.Cmdline
+			p.Exe = a.detail.Process.Exe
+		}
+	}
 	add("tui.copy.cmdline", p.Cmdline)
 	add("tui.copy.exe", p.Exe)
 	add("tui.copy.pid", strconv.Itoa(p.PID))

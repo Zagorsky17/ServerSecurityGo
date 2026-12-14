@@ -2,14 +2,19 @@ package procfs
 
 import (
 	"bufio"
+	"context"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
 )
 
 // tcpStates — коды состояний TCP из include/net/tcp_states.h.
@@ -19,18 +24,46 @@ var tcpStates = map[string]string{
 	"09": "LAST_ACK", "0A": "LISTEN", "0B": "CLOSING", "0C": "NEW_SYN_RECV",
 }
 
-// DefaultMaxSockets — предел числа сокетов, которые читаются из таблиц
-// одного пространства имён. Во время SYN-флуда /proc/net/tcp
-// разрастается до сотен тысяч строк, и без предела снимок занял бы
-// сотни мегабайт. Сверх предела строки пропускаются, а их число
-// возвращается: интерфейсы пишут «таблица усечена».
+// Один бюджет на все сетевые пространства имён.
 const DefaultMaxSockets = 100_000
 
-// ReadNetTables читает таблицы сокетов сетевого пространства имён,
-// в котором находится процесс pid (через /proc/PID/net/*). Если pid = 0,
-// читаются /proc/net/* — пространство имён самого сканера.
-// dropped — сколько сокетов не вошло в предел MaxSockets.
-func (f *FS) ReadNetTables(pid int, netns string) (socks []model.Socket, dropped int) {
+type SocketTables struct {
+	Sockets []model.Socket
+	Dropped int
+	Issues  []i18n.Msg
+	replace int
+}
+
+func listener(s model.Socket) bool {
+	return s.Proto != "unix" && (s.State == "LISTEN" || s.State == "UNCONN")
+}
+
+func (t *SocketTables) add(s model.Socket, limit int) {
+	if len(t.Sockets) < limit {
+		t.Sockets = append(t.Sockets, s)
+		return
+	}
+	t.Dropped++
+	if !listener(s) {
+		return
+	}
+	for t.replace < len(t.Sockets) {
+		i := t.replace
+		t.replace++
+		if !listener(t.Sockets[i]) {
+			t.Sockets[i] = s
+			return
+		}
+	}
+}
+
+func (f *FS) ReadNetTables(pid int, ns string) ([]model.Socket, int) {
+	var t SocketTables
+	f.AppendNetTables(context.Background(), pid, ns, &t)
+	return t.Sockets, t.Dropped
+}
+
+func (f *FS) AppendNetTables(ctx context.Context, pid int, ns string, t *SocketTables) {
 	base := f.path("net")
 	if pid > 0 {
 		base = f.path(strconv.Itoa(pid), "net")
@@ -39,70 +72,130 @@ func (f *FS) ReadNetTables(pid int, netns string) (socks []model.Socket, dropped
 	if limit <= 0 {
 		limit = DefaultMaxSockets
 	}
-	var out []model.Socket
-	for _, proto := range []string{"tcp", "tcp6", "udp", "udp6"} {
-		data, err := os.ReadFile(base + "/" + proto)
-		if err != nil {
+	for _, proto := range []string{"tcp", "tcp6", "udp", "udp6", "unix"} {
+		if ctx.Err() != nil {
+			return
+		}
+		path := base + "/" + proto
+		err := walkTable(ctx, path, proto, ns, func(s model.Socket) bool { t.add(s, limit); return true })
+		if err == nil {
 			continue
 		}
-		t := ParseNetTable(string(data), proto, netns)
-		if n := limit - len(out); len(t) > n {
-			dropped += len(t) - max(n, 0)
-			t = t[:max(n, 0)]
+		key := "warn.table_read"
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			key = "warn.table_missing"
+		case errors.Is(err, os.ErrPermission):
+			key = "warn.table_denied"
+		case errors.Is(err, os.ErrInvalid):
+			key = "warn.table_invalid"
 		}
-		out = append(out, t...)
+		if len(t.Issues) < 32 {
+			t.Issues = append(t.Issues, i18n.T(key, path))
+		} else if len(t.Issues) == 32 {
+			t.Issues = append(t.Issues, i18n.T("warn.table_more"))
+		}
 	}
-	if data, err := os.ReadFile(base + "/unix"); err == nil {
-		out = append(out, ParseUnixTable(string(data), netns)...)
-	}
-	return out, dropped
 }
 
-// ParseNetTable разбирает /proc/net/{tcp,tcp6,udp,udp6}.
-// Формат строки: sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout inode ...
-func ParseNetTable(data, proto, netns string) []model.Socket {
-	var out []model.Socket
-	sc := bufio.NewScanner(strings.NewReader(data))
-	first := true
-	for sc.Scan() {
-		if first { // заголовок
-			first = false
-			continue
-		}
-		f := strings.Fields(sc.Text())
-		if len(f) < 10 {
-			continue
-		}
-		la, lp, ok1 := parseHexAddr(f[1])
-		ra, rp, ok2 := parseHexAddr(f[2])
-		if !ok1 || !ok2 {
-			continue
-		}
-		uid, _ := strconv.Atoi(f[7])
-		inode, _ := strconv.ParseUint(f[9], 10, 64)
-		// tx_queue:rx_queue — шестнадцатеричные. У слушающего сокета это
-		// предел очереди accept и её текущая длина.
-		var txq, rxq uint64
-		if tx, rx, ok := strings.Cut(f[4], ":"); ok {
-			txq, _ = strconv.ParseUint(tx, 16, 64)
-			rxq, _ = strconv.ParseUint(rx, 16, 64)
-		}
-		state := tcpStates[strings.ToUpper(f[3])]
-		if strings.HasPrefix(proto, "udp") {
-			// У UDP «07» означает несоединённый сокет, «01» — connect().
-			switch strings.ToUpper(f[3]) {
-			case "07":
-				state = "UNCONN"
-			case "01":
-				state = "ESTABLISHED"
-			}
-		}
-		out = append(out, model.Socket{
-			Proto: proto, LocalAddr: la, LocalPort: lp, RemoteAddr: ra, RemotePort: rp,
-			State: state, UID: uid, Inode: inode, NetNS: netns, TxQueue: txq, RxQueue: rxq,
-		})
+func walkTable(ctx context.Context, path, proto, ns string, visit func(model.Socket) bool) error {
+	file, _, err := safefile.Open(path, true)
+	if err != nil {
+		return err
 	}
+	defer file.Close()
+	return scanTable(ctx, file, proto, ns, visit)
+}
+
+func scanTable(ctx context.Context, r io.Reader, proto, ns string, visit func(model.Socket) bool) error {
+	sc := bufio.NewScanner(r)
+	header := "local_address"
+	if proto == "unix" {
+		header = "Inode"
+	}
+	var malformed bool
+	if !sc.Scan() || !strings.Contains(sc.Text(), header) {
+		malformed = true
+	}
+	for sc.Scan() {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		sk, ok := parseSocket(sc.Text(), proto, ns)
+		if !ok {
+			malformed = true
+			continue
+		}
+		if !visit(sk) {
+			break
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	if malformed {
+		return os.ErrInvalid
+	}
+	return nil
+}
+
+func ParseNetTable(data, proto, ns string) []model.Socket {
+	var out []model.Socket
+	_ = scanTable(context.Background(), strings.NewReader(data), proto, ns, func(s model.Socket) bool { out = append(out, s); return true })
 	return out
+}
+
+func parseSocket(line, proto, netns string) (model.Socket, bool) {
+	f := strings.Fields(line)
+	if proto == "unix" {
+		if len(f) < 7 {
+			return model.Socket{}, false
+		}
+		inode, err := strconv.ParseUint(f[6], 10, 64)
+		sk := model.Socket{Proto: proto, Inode: inode, NetNS: netns, UID: -1}
+		if len(f) >= 8 {
+			if len(f[7]) > 256 {
+				return model.Socket{}, false
+			}
+			sk.Path = strings.Clone(f[7])
+		}
+		if f[3] == "00010000" {
+			sk.State = "LISTEN"
+		}
+		return sk, err == nil
+	}
+	if len(f) < 10 {
+		return model.Socket{}, false
+	}
+	la, lp, ok1 := parseHexAddr(f[1])
+	ra, rp, ok2 := parseHexAddr(f[2])
+	if !ok1 || !ok2 {
+		return model.Socket{}, false
+	}
+	uid, uidErr := strconv.Atoi(f[7])
+	inode, inoErr := strconv.ParseUint(f[9], 10, 64)
+	// tx_queue:rx_queue — шестнадцатеричные. У слушающего сокета это
+	// предел очереди accept и её текущая длина.
+	tx, rx, _ := strings.Cut(f[4], ":")
+	txq, txErr := strconv.ParseUint(tx, 16, 64)
+	rxq, rxErr := strconv.ParseUint(rx, 16, 64)
+	if txErr != nil || rxErr != nil {
+		return model.Socket{}, false
+	}
+	state := tcpStates[strings.ToUpper(f[3])]
+	if strings.HasPrefix(proto, "udp") {
+		// У UDP «07» означает несоединённый сокет, «01» — connect().
+		switch strings.ToUpper(f[3]) {
+		case "07":
+			state = "UNCONN"
+		case "01":
+			state = "ESTABLISHED"
+		}
+	}
+	if state == "" || uidErr != nil || inoErr != nil || uid < 0 {
+		return model.Socket{}, false
+	}
+	return model.Socket{Proto: proto, LocalAddr: la, LocalPort: lp, RemoteAddr: ra, RemotePort: rp, State: state, UID: uid, Inode: inode, NetNS: netns, TxQueue: txq, RxQueue: rxq}, true
 }
 
 // SocketOwner возвращает UID владельца TCP-сокета с локальным адресом
@@ -113,14 +206,15 @@ func ParseNetTable(data, proto, netns string) []model.Socket {
 // false — сокет не найден (соединение уже закрыто или /proc недоступен).
 func (f *FS) SocketOwner(local, remote netip.AddrPort) (int, bool) {
 	for _, proto := range []string{"tcp", "tcp6"} {
-		data, err := os.ReadFile(f.path("net", proto))
-		if err != nil {
-			continue
-		}
-		for _, s := range ParseNetTable(string(data), proto, "") {
+		uid, found := 0, false
+		_ = walkTable(context.Background(), f.path("net", proto), proto, "", func(s model.Socket) bool {
 			if sameAddrPort(s.LocalAddr, s.LocalPort, local) && sameAddrPort(s.RemoteAddr, s.RemotePort, remote) {
-				return s.UID, true
+				uid, found = s.UID, true
 			}
+			return !found
+		})
+		if found {
+			return uid, true
 		}
 	}
 	return 0, false
@@ -136,29 +230,7 @@ func sameAddrPort(addr string, port int, ap netip.AddrPort) bool {
 // ParseUnixTable разбирает /proc/net/unix.
 // Формат: Num RefCount Protocol Flags Type St Inode [Path]
 func ParseUnixTable(data, netns string) []model.Socket {
-	var out []model.Socket
-	sc := bufio.NewScanner(strings.NewReader(data))
-	first := true
-	for sc.Scan() {
-		if first {
-			first = false
-			continue
-		}
-		f := strings.Fields(sc.Text())
-		if len(f) < 7 {
-			continue
-		}
-		inode, _ := strconv.ParseUint(f[6], 10, 64)
-		s := model.Socket{Proto: "unix", Inode: inode, NetNS: netns, UID: -1}
-		if len(f) >= 8 {
-			s.Path = f[7]
-		}
-		if f[3] == "00010000" {
-			s.State = "LISTEN"
-		}
-		out = append(out, s)
-	}
-	return out
+	return ParseNetTable(data, "unix", netns)
 }
 
 // parseHexAddr разбирает адрес вида «0100007F:1F90». IPv4 записан как

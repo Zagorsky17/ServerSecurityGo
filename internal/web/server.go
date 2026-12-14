@@ -506,19 +506,27 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) *model.Snapsho
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, sess session) {
 	st := view.Status{Version: s.opt.Version, Auth: s.authEnabled(), CSRF: sess.csrf, Demo: s.opt.Demo, Interval: s.opt.Scanner.Interval().Seconds()}
-	st = view.BuildStatus(st, s.opt.Scanner.Snapshot())
+	snap := s.opt.Scanner.Snapshot()
+	st = view.BuildStatus(st, snap)
+	if st.Panels != nil {
+		st.Panels.Changes = s.opt.Scanner.Changes() != nil
+	}
+	var auditInterval time.Duration
 	st.Stale = !s.opt.Scanner.Healthy(time.Now())
+	st.CheckJournal(s.opt.Scanner.History().Journal())
 	if !st.Ready {
 		for _, f := range s.opt.Scanner.SelfFindings() {
 			st.Warnings = append(st.Warnings, f.Title)
 		}
 	}
 	if a := s.opt.Audit; a != nil {
+		auditInterval = a.Interval()
 		st.Audit = view.BuildAuditBrief(true, a.Running(), a.Report())
 	}
 	if m := s.opt.Metrics; m != nil {
 		st.Metrics = m.Brief()
 	}
+	st.CheckSources(snap, auditInterval, s.opt.Scanner.InventoryInterval())
 	writeJSON(w, http.StatusOK, st)
 }
 

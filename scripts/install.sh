@@ -8,8 +8,8 @@
 #
 # Что делает скрипт:
 #   1. клонирует репозиторий в /opt/serversecuritygo (публичный, ключ не нужен);
-#   2. собирает бинарник, если установлен Go 1.27.4+, иначе скачивает готовый
-#      из GitHub Releases и проверяет SHA256;
+#   2. собирает бинарник, если установлен Go 1.27.5+, иначе скачивает готовый
+#      из GitHub Releases и проверяет SHA-256 и подпись через gh;
 #   3. создаёт /opt/serversecuritygo/.env (права 600) из .env.example;
 #   4. ставит необязательный systemd-юнит без включения и запуска службы;
 #   5. создаёт ссылку /usr/local/bin/serversecuritygo для запуска
@@ -49,7 +49,7 @@ fi
 TAG="${SSG_VERSION:-}"
 if [ -z "$TAG" ]; then
   TAG="$(curl -fsSL --max-time 20 "https://api.github.com/repos/${REPO_SLUG}/releases/latest" 2>/dev/null \
-    | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' || true)"
+    | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | sed -n '1p' || true)"
 fi
 
 printf '==> Клонирование %s в %s (%s)\n' "$REPO_URL" "$APP_DIR" "${TAG:-main}"

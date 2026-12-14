@@ -26,6 +26,8 @@ import (
 
 // Data — всё, что нужно интерфейсу для одного кадра.
 type Data struct {
+	panel    panelID
+	partial  bool
 	Learning *model.LearningReport
 	Changes  *model.ChangesReport
 	Auth     *model.AuthReport
@@ -93,6 +95,9 @@ type LocalSource struct {
 // NewLocalSource запускает сканер в фоне и ждёт первого снимка. Аудит
 // (ar может быть nil) выполняется сразу, затем по таймеру, запросу и обновлению инвентаря.
 func NewLocalSource(sc *scanner.Scanner, ar *audit.Runner, mc *metrics.Collector, netOn bool, version string, demo bool, note i18n.Msg) (*LocalSource, error) {
+	if mc != nil && mc.Sample() == nil {
+		_, _ = mc.Collect(time.Now())
+	}
 	if _, err := sc.ScanOnce(); err != nil {
 		return nil, err
 	}
@@ -102,10 +107,6 @@ func NewLocalSource(sc *scanner.Scanner, ar *audit.Runner, mc *metrics.Collector
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &LocalSource{sc: sc, audit: ar, met: mc, netOn: netOn, cancel: cancel, version: version, demo: demo, note: note}
 	if mc != nil {
-		// Первый замер — сразу, чтобы в «Сводке» были значения; дальше
-		// метрики снимает своя горутина: ряды нужны чаще, чем идёт
-		// сканирование процессов.
-		_, _ = mc.Collect(time.Now())
 		l.workers.Add(1)
 		go func() { defer l.workers.Done(); mc.Run(ctx) }()
 	}
@@ -141,34 +142,107 @@ func (l *LocalSource) metricsView() *metrics.View {
 	return &v
 }
 
-func (l *LocalSource) Fetch() (*Data, error) {
+// Закрытые панели не загружают подробные отчёты. Старая служба
+// не перечисляет доступные разделы, для неё сохраняется полный запрос.
+func (d *Data) wants(p panelID) bool {
+	if !d.partial || p == d.panel {
+		return true
+	}
+	switch d.panel {
+	case pUFW:
+		return p == pPorts
+	case pSusp:
+		return p == pProcs
+	}
+	return false
+}
+
+func (d *Data) reuse(prev *Data) bool {
+	if prev == nil || !prev.partial || !d.partial || prev.panel != d.panel || d.Status.Seq == 0 || d.Status.Seq != prev.Status.Seq || !d.Status.Time.Equal(prev.Status.Time) {
+		return false
+	}
+	switch d.panel {
+	case pSusp, pProcs, pNet, pPorts, pUFW, pF2B, pLoad, pLearning, pAuth:
+		prev.Status = d.Status
+		return true
+	}
+	return false
+}
+
+func (l *LocalSource) Fetch() (*Data, error) { return l.fetchPanel(nPanels, nil) }
+func (l *LocalSource) fetchPanel(panel panelID, prev *Data) (*Data, error) {
 	snap := l.sc.Snapshot()
 	if snap == nil {
 		return nil, i18n.Errorf("err.first_scan_running")
 	}
 	st := view.BuildStatus(view.Status{Version: l.version, Demo: l.demo, Interval: l.sc.Interval().Seconds()}, snap)
 	st.Stale = !l.sc.Healthy(time.Now())
-	ev := l.sc.History().Events(2000)
-	slices.Reverse(ev)
-	av := view.BuildAudit(false, false, 0, nil)
+	st.CheckJournal(l.sc.History().Journal())
+	changes := l.sc.Changes()
+	st.Panels.Changes = changes != nil
+	var auditInterval time.Duration
 	if l.audit != nil {
-		av = view.BuildAudit(true, l.audit.Running(), l.audit.Interval(), l.audit.Report())
+		auditInterval = l.audit.Interval()
+		st.Audit = view.BuildAuditBrief(true, l.audit.Running(), l.audit.Report())
 	}
-	st.Audit = av.Brief()
 	if l.met != nil {
 		st.Metrics = l.met.Brief()
 	}
-	d := &Data{Learning: snap.Learning, Changes: l.sc.Changes(), Auth: snap.Auth, Status: st, Procs: view.SummarizeAll(snap), Sockets: snap.Sockets, Events: ev, System: view.SortedSystem(snap),
-		UFW: snap.UFW, Exposure: view.Exposure(snap), Audit: &av, Metrics: l.metricsView()}
-	if snap.Auth != nil || snap.Recent != nil {
-		d.Timeline = investigate.Timeline(snap, ev, snap.Recent, time.Now().Add(-48*time.Hour))
+	st.CheckSources(snap, auditInterval, l.sc.InventoryInterval())
+	d := &Data{Status: st, panel: panel, partial: panel != nPanels}
+	if d.reuse(prev) {
+		return prev, nil
 	}
-	if l.netOn {
+	if d.wants(pAudit) {
+		av := view.BuildAudit(false, false, 0, nil)
+		if l.audit != nil {
+			av = view.BuildAudit(true, l.audit.Running(), auditInterval, l.audit.Report())
+		}
+		d.Audit = &av
+	}
+	if d.wants(pHist) || d.wants(pTimeline) && st.Panels.Timeline {
+		ev := l.sc.History().Events(2000)
+		slices.Reverse(ev)
+		if d.wants(pHist) {
+			d.Events = ev
+		}
+		if d.wants(pTimeline) && st.Panels.Timeline {
+			d.Timeline = investigate.Timeline(snap, ev, snap.Recent, time.Now().Add(-48*time.Hour))
+		}
+	}
+	if d.wants(pAuth) {
+		d.Auth = snap.Auth
+	}
+	if d.wants(pChanges) {
+		d.Changes = changes
+	}
+	if d.wants(pLearning) {
+		d.Learning = snap.Learning
+	}
+	if d.wants(pProcs) {
+		d.Procs = view.SummarizeAll(snap)
+	}
+	if d.wants(pNet) {
+		d.Sockets = snap.Sockets
+	}
+	if d.wants(pSys) {
+		d.System = view.SortedSystem(snap)
+	}
+	if d.wants(pUFW) {
+		d.UFW = snap.UFW
+	}
+	if d.wants(pPorts) {
+		d.Exposure = view.Exposure(snap)
+	}
+	if d.wants(pMetrics) {
+		d.Metrics = l.metricsView()
+	}
+	if d.wants(pLoad) && l.netOn {
 		nv := view.NetLoad(snap.NetLoad, true)
 		d.Net = &nv
 	}
-	if f := view.Fail2ban(snap); f.Installed {
-		d.Fail2ban = f
+	if d.wants(pF2B) && st.Fail2ban != nil {
+		d.Fail2ban = view.Fail2ban(snap)
 	}
 	return d, nil
 }
@@ -290,13 +364,21 @@ func (r *RemoteSource) request(path, etag string) (*http.Response, error) {
 	return nil, errors.New(e.Error)
 }
 
-func (r *RemoteSource) Fetch() (*Data, error) {
+func (r *RemoteSource) Fetch() (*Data, error) { return r.fetchPanel(nPanels, nil) }
+func (r *RemoteSource) fetchPanel(panel panelID, prev *Data) (*Data, error) {
 	d := &Data{}
 	if err := r.get("/api/status", &d.Status); err != nil {
 		return nil, err
 	}
 	if !d.Status.Ready {
 		return nil, i18n.Errorf("err.service_first_scan")
+	}
+	d.panel, d.partial = panel, panel != nPanels && d.Status.Panels != nil
+	if d.partial && panel == pStatus {
+		return d, nil
+	}
+	if d.reuse(prev) {
+		return prev, nil
 	}
 	var procs struct {
 		Processes []view.Summary `json:"processes"`
@@ -308,35 +390,49 @@ func (r *RemoteSource) Fetch() (*Data, error) {
 		Events []model.Event `json:"events"`
 	}
 	for _, q := range []struct {
-		path string
-		v    any
-	}{{"/api/processes", &procs}, {"/api/connections", &conns}, {"/api/events?limit=2000", &evs}} {
+		panel panelID
+		path  string
+		v     any
+	}{{pProcs, "/api/processes", &procs}, {pNet, "/api/connections", &conns}, {pHist, "/api/events?limit=2000", &evs}} {
+		if !d.wants(q.panel) {
+			continue
+		}
 		if err := r.get(q.path, q.v); err != nil {
 			return nil, fmt.Errorf("%s: %w", q.path, err)
 		}
 	}
 	d.Procs, d.Sockets, d.Events = procs.Processes, conns.Sockets, evs.Events
-	sys, err := fetchReport(r, "/api/system", &r.system)
-	if err != nil {
-		return nil, fmt.Errorf("/api/system: %w", err)
+	var err error
+	if d.wants(pSys) {
+		sys, err := fetchReport(r, "/api/system", &r.system)
+		if err != nil {
+			return nil, fmt.Errorf("/api/system: %w", err)
+		}
+		d.System = sys.Findings
 	}
-	d.System = sys.Findings
-	// Открытые порты появились в новой версии: служба, обновлённая
-	// позже терминала, отвечает 404 — тогда панель просто пустая.
-	var exp struct {
-		Exposure *model.ExposureReport `json:"exposure"`
+	if d.wants(pPorts) {
+		// Открытые порты появились в новой версии: служба, обновлённая
+		// позже терминала, отвечает 404 — тогда панель просто пустая.
+		var exp struct {
+			Exposure *model.ExposureReport `json:"exposure"`
+		}
+		if err := r.get("/api/exposure", &exp); err != nil && !errors.Is(err, errNotFound) {
+			return nil, fmt.Errorf("/api/exposure: %w", err)
+		}
+		d.Exposure = exp.Exposure
+		if d.Status.Panels == nil && d.Exposure != nil {
+			d.Status.Ports = &view.PortBrief{Firewall: d.Exposure.Firewall, Addrs: d.Exposure.Addrs}
+		}
 	}
-	if err := r.get("/api/exposure", &exp); err != nil && !errors.Is(err, errNotFound) {
-		return nil, fmt.Errorf("/api/exposure: %w", err)
-	}
-	d.Exposure = exp.Exposure
-	if d.UFW, err = fetchReport(r, "/api/ufw", &r.ufw); err != nil && !errors.Is(err, errNotFound) {
-		return nil, fmt.Errorf("/api/ufw: %w", err)
-	}
+	if d.wants(pUFW) {
+		if d.UFW, err = fetchReport(r, "/api/ufw", &r.ufw); err != nil && !errors.Is(err, errNotFound) {
+			return nil, fmt.Errorf("/api/ufw: %w", err)
+		}
 
+	}
 	// fail2ban запрашивается, только если он установлен: так говорит сводка
 	// в /api/status (старая служба сводки не присылает — раздела нет).
-	if d.Status.Fail2ban != nil {
+	if d.wants(pF2B) && d.Status.Fail2ban != nil {
 		var f model.Fail2banReport
 		if err := r.get("/api/fail2ban", &f); err == nil && f.Installed {
 			d.Fail2ban = &f
@@ -346,7 +442,7 @@ func (r *RemoteSource) Fetch() (*Data, error) {
 	}
 	// Метрики запрашиваются, только если служба их собирает (сводка в
 	// /api/status): иначе раздела нет.
-	if d.Status.Metrics != nil {
+	if d.wants(pMetrics) && d.Status.Metrics != nil {
 		rng, _ := r.rng.Load().(string)
 		var mv metrics.View
 		if err := r.get("/api/metrics?range="+url.QueryEscape(rng), &mv); err == nil && mv.Enabled {
@@ -357,7 +453,7 @@ func (r *RemoteSource) Fetch() (*Data, error) {
 	}
 	// Сетевая нагрузка запрашивается, только если служба наблюдает
 	// (сводка в /api/status).
-	if d.Status.Net != nil {
+	if d.wants(pLoad) && d.Status.Net != nil {
 		var nv view.NetLoadView
 		if err := r.get("/api/netload", &nv); err == nil && nv.Enabled {
 			d.Net = &nv
@@ -365,31 +461,44 @@ func (r *RemoteSource) Fetch() (*Data, error) {
 			return nil, fmt.Errorf("/api/netload: %w", err)
 		}
 	}
-	var auth struct {
-		Report *model.AuthReport `json:"report"`
+	if d.wants(pAuth) {
+		var auth struct {
+			Report *model.AuthReport `json:"report"`
+		}
+		if err := r.get("/api/logins", &auth); err != nil && !errors.Is(err, errNotFound) {
+			return nil, err
+		}
+		d.Auth = auth.Report
 	}
-	if err := r.get("/api/logins", &auth); err != nil && !errors.Is(err, errNotFound) {
-		return nil, err
+	if d.wants(pTimeline) {
+		var timeline struct {
+			Events []model.TimelineEvent `json:"events"`
+		}
+		if err := r.get("/api/timeline", &timeline); err != nil && !errors.Is(err, errNotFound) {
+			return nil, err
+		}
+		d.Timeline = timeline.Events
 	}
-	d.Auth = auth.Report
-	var timeline struct {
-		Events []model.TimelineEvent `json:"events"`
+	if d.wants(pLearning) {
+		if err := r.get("/api/learning", &d.Learning); err != nil && !errors.Is(err, errNotFound) {
+			return nil, err
+		}
 	}
-	if err := r.get("/api/timeline", &timeline); err != nil && !errors.Is(err, errNotFound) {
-		return nil, err
+	if d.wants(pChanges) {
+		if d.Changes, err = fetchReport(r, "/api/changes", &r.changes); err != nil && !errors.Is(err, errNotFound) {
+			return nil, err
+		}
 	}
-	d.Timeline = timeline.Events
-	if err := r.get("/api/learning", &d.Learning); err != nil && !errors.Is(err, errNotFound) {
-		return nil, err
-	}
-	if d.Changes, err = fetchReport(r, "/api/changes", &r.changes); err != nil && !errors.Is(err, errNotFound) {
-		return nil, err
-	}
-	av, err := fetchReport(r, "/api/audit", &r.audit)
-	if err == nil {
-		d.Audit = &av
-	} else if !errors.Is(err, errNotFound) {
-		return nil, fmt.Errorf("/api/audit: %w", err)
+	if d.wants(pAudit) {
+		av, err := fetchReport(r, "/api/audit", &r.audit)
+		if err == nil {
+			d.Audit = &av
+			if d.Status.Panels == nil {
+				d.Status.Audit = av.Brief()
+			}
+		} else if !errors.Is(err, errNotFound) {
+			return nil, fmt.Errorf("/api/audit: %w", err)
+		}
 	}
 	return d, nil
 }

@@ -224,3 +224,29 @@ test('system details toggle and old API keep raw findings accessible', () => {
  fields['sys-all'].checked=true;ctx.renderSystem();assert.equal(rows.length,3);
  fields['sys-all'].checked=false;delete ctx.state.system.overview;ctx.renderSystem();assert.equal(rows.length,3);
 });
+
+test('hidden page, open dialog and manual refresh suppress polling', () => {
+  let calls = 0, dialog = false;
+  const ctx = vm.createContext({ timer:null, document:{hidden:true}, clearInterval(){}, setInterval:()=>1,
+    $:()=>({classList:{contains:()=>!dialog}}), refresh:()=>calls++ });
+  vm.runInContext(functions(['autoRefresh','setRefresh']),ctx);
+  ctx.setRefresh(5);
+  ctx.autoRefresh();
+  assert.equal(calls,0);
+  ctx.document.hidden=false;
+  ctx.autoRefresh();
+  assert.equal(calls,1);
+  dialog=true;
+  ctx.autoRefresh();
+  dialog=false;
+  ctx.setRefresh(0);
+  ctx.autoRefresh();
+  assert.equal(calls,1);
+});
+test('unknown and stale metrics differ from a measured zero', () => {
+  const ctx=vm.createContext({fmtMetric:String});
+  vm.runInContext(functions(['currentMetric']),ctx);
+  assert.equal(ctx.currentMetric({missing:['mem']},'mem',0),'—');
+  assert.equal(ctx.currentMetric({stale:true},'cpu',5),'—');
+  assert.equal(ctx.currentMetric({},'mem',0),'0');
+});

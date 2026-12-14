@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"os"
 	"strings"
 
@@ -17,14 +18,11 @@ func (a *auditor) firewallChecks() []model.AuditCheck {
 	exp := a.opt.Exposure
 	socketsKnown := exp != nil && len(exp.Warnings) == 0 && !exp.Incomplete
 	if exp == nil {
-		socketsKnown = true
-		socketsKnown = procfs.NetTablesComplete(a.opt.ProcRoot)
 		fs := procfs.New(a.opt.ProcRoot, a.opt.HostRoot)
-		sockets, dropped := fs.ReadNetTables(0, "")
-		if dropped > 0 {
-			socketsKnown = false
-		}
-		exp = exposure.Build(exposure.Input{HostRoot: a.opt.HostRoot, Sockets: sockets})
+		var tables procfs.SocketTables
+		fs.AppendNetTables(context.Background(), 0, "", &tables)
+		socketsKnown = tables.Dropped == 0 && len(tables.Issues) == 0
+		exp = exposure.Build(exposure.Input{HostRoot: a.opt.HostRoot, Sockets: tables.Sockets})
 	}
 	public := false
 	for _, entry := range exp.Entries {

@@ -65,15 +65,18 @@ type Options struct {
 
 // Store — хранилище истории. Безопасно для конкурентного использования.
 type Store struct {
-	mu        sync.RWMutex
-	opt       Options
-	tracks    map[string]*Track
-	events    []model.Event
-	baseline  bool // треки уже были (после рестарта не пишем «started» для всех)
-	dirty     bool
-	lastSave  time.Time
-	systemSet map[string]*sysSeen // системные находки по ключу «ID|Path»
-	auditSet  map[string]string   // последний статус проверки аудита по ID
+	mu           sync.RWMutex
+	journal      Journal
+	journalQueue []byte
+	partial      bool
+	opt          Options
+	tracks       map[string]*Track
+	events       []model.Event
+	baseline     bool // треки уже были (после рестарта не пишем «started» для всех)
+	dirty        bool
+	lastSave     time.Time
+	systemSet    map[string]*sysSeen // системные находки по ключу «ID|Path»
+	auditSet     map[string]string   // последний статус проверки аудита по ID
 }
 
 // sysSeen — что известно о системной находке между сканированиями.
@@ -174,21 +177,40 @@ func (s *Store) eventsPath() string { return filepath.Join(s.opt.Dir, "events.js
 
 // loadEvents читает хвост журнала событий в память.
 func (s *Store) loadEvents() {
-	f, err := os.Open(s.eventsPath())
+	s.journal.Enabled = true
+	f, fi, err := safefile.Open(s.eventsPath(), false)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			s.journal.ReadError = err.Error()
+		}
 		return
 	}
 	defer f.Close()
+	if fi.Size() > 0 {
+		s.journal.LastWrite = fi.ModTime()
+		var last [1]byte
+		if _, e := f.ReadAt(last[:], fi.Size()-1); e != nil {
+			s.journal.ReadError = e.Error()
+		} else if last[0] != '\n' {
+			s.journalQueue = []byte{'\n'}
+			s.partial = true
+		}
+	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	for sc.Scan() {
 		var e model.Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil {
+		if json.Unmarshal(sc.Bytes(), &e) != nil || e.Time.IsZero() || e.Type == "" {
+			s.journal.Invalid++
+		} else {
 			s.events = append(s.events, e)
 			if len(s.events) > s.opt.MemoryEvents*2 {
 				s.events = slices.Clone(s.events[len(s.events)-s.opt.MemoryEvents:])
 			}
 		}
+	}
+	if err := sc.Err(); err != nil {
+		s.journal.ReadError = err.Error()
 	}
 	if len(s.events) > s.opt.MemoryEvents {
 		s.events = s.events[len(s.events)-s.opt.MemoryEvents:]
@@ -402,7 +424,9 @@ func (s *Store) Record(now time.Time, procs []*model.Process, system []model.Sys
 			Details: i18n.T("hist.baseline", len(procs))}}, evs...)
 		s.baseline = true
 	}
-	s.appendEvents(evs)
+	if err := s.appendEvents(evs); err != nil {
+		evs = append(evs, model.Event{Time: now, Type: model.EvSystem, Name: "journal_write_failed", Risk: model.RiskHigh, Details: i18n.T("hist.save_failed", err.Error())})
+	}
 	if len(evs) > 0 {
 		s.dirty = true
 	}
@@ -453,11 +477,28 @@ func (s *Store) RecordSelfCheck(e model.Event) error {
 	return s.appendEvents([]model.Event{e})
 }
 
-// appendEvents добавляет события в память и в файл журнала.
+// Journal отражает состояние именно дискового журнала. Локальный сеанс хранит события в памяти.
+type Journal struct {
+	Enabled      bool      `json:"enabled"`
+	LastWrite    time.Time `json:"lastWrite,omitzero"`
+	PendingBytes int       `json:"pendingBytes"`
+	Invalid      int       `json:"invalid"`
+	Lost         int       `json:"lost"`
+	ReadError    string    `json:"readError,omitempty"`
+	WriteError   string    `json:"writeError,omitempty"`
+}
+
+func (s *Store) Journal() Journal {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	j := s.journal
+	j.PendingBytes = len(s.journalQueue)
+	return j
+}
+
+const maxPending = 2 << 20
+
 func (s *Store) appendEvents(evs []model.Event) error {
-	if len(evs) == 0 {
-		return nil
-	}
 	s.events = append(s.events, evs...)
 	if over := len(s.events) - s.opt.MemoryEvents; over > 0 {
 		s.events = slices.Clone(s.events[over:])
@@ -465,30 +506,73 @@ func (s *Store) appendEvents(evs []model.Event) error {
 	if s.opt.Dir == "" {
 		return nil
 	}
-	s.rotateIfNeeded()
-	f, err := os.OpenFile(s.eventsPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	lost := s.journal.Lost
+	var err error
+	for _, e := range evs {
+		line, encodeErr := json.Marshal(e)
+		if encodeErr != nil || len(line) >= 1<<20 {
+			s.journal.Lost++
+			continue
+		}
+		if len(s.journalQueue)+len(line)+1 > maxPending && err == nil {
+			err = s.writePending()
+		}
+		if len(s.journalQueue)+len(line)+1 > maxPending {
+			s.journal.Lost++
+			continue
+		}
+		s.journalQueue = append(append(s.journalQueue, line...), '\n')
+	}
+	if err == nil && len(s.journalQueue) > 0 {
+		err = s.writePending()
+	}
+	if err == nil && s.journal.Lost > lost {
+		err = safefile.ErrTooLarge
+	}
+	if err != nil {
+		s.journal.WriteError = err.Error()
+	}
+	return err
+}
+
+func (s *Store) writePending() error {
+	path := s.eventsPath()
+	fi, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		if !fi.Mode().IsRegular() {
+			return safefile.ErrNotRegular
+		}
+		if !s.partial && fi.Size() >= s.opt.MaxEventsBytes {
+			if err := os.Rename(path, path+".1"); err != nil {
+				return err
+			}
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	w := bufio.NewWriter(f)
-	enc := json.NewEncoder(w)
-	for _, e := range evs {
-		if err := enc.Encode(e); err != nil {
-			return err
-		}
+	n, err := f.Write(s.journalQueue)
+	if n > 0 {
+		s.partial = s.journalQueue[n-1] != '\n'
+		s.journalQueue = s.journalQueue[n:]
 	}
-	return w.Flush()
-}
-
-// rotateIfNeeded переименовывает журнал в events.jsonl.1, если он
-// превысил лимит. Хранится одна предыдущая копия.
-func (s *Store) rotateIfNeeded() {
-	fi, err := os.Stat(s.eventsPath())
-	if err != nil || fi.Size() < s.opt.MaxEventsBytes {
-		return
+	if err == nil {
+		err = f.Sync()
 	}
-	_ = os.Rename(s.eventsPath(), s.eventsPath()+".1")
+	err = errors.Join(err, f.Close())
+	if err == nil {
+		s.journalQueue = nil
+		s.journal.LastWrite = time.Now()
+		s.journal.WriteError = ""
+	} else if len(s.journalQueue) == 0 {
+		// После ошибки синхронизации повторная запись могла бы продублировать события.
+		s.journal.ReadError = err.Error()
+	}
+	return err
 }
 
 // save атомарно записывает state.json.
@@ -539,7 +623,9 @@ func (s *Store) RecordAudit(now time.Time, checks []model.AuditCheck) []model.Ev
 			s.dirty = true
 		}
 	}
-	s.appendEvents(evs)
+	if err := s.appendEvents(evs); err != nil {
+		evs = append(evs, model.Event{Time: now, Type: model.EvSystem, Name: "journal_write_failed", Risk: model.RiskHigh, Details: i18n.T("hist.save_failed", err.Error())})
+	}
 	if s.opt.Dir != "" && s.dirty {
 		if err := s.save(now); err == nil {
 			s.dirty, s.lastSave = false, now
@@ -570,7 +656,7 @@ func (s *Store) Flush(now time.Time) error {
 	if s.opt.Dir == "" {
 		return nil
 	}
-	return s.save(now)
+	return errors.Join(s.appendEvents(nil), s.save(now))
 }
 
 // Events возвращает последние события (новые в конце), не более limit.

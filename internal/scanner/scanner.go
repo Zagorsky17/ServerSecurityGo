@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,21 +85,26 @@ type MetricsSource interface {
 
 // Scanner — периодический сканер процессов.
 type Scanner struct {
-	recent      *model.RecentReport
-	opt         Options
-	mu          sync.RWMutex
-	snap        *model.Snapshot
-	lastSuccess time.Time
-	self        *selfcheck.Monitor
-	baselines   *baseline.Monitor
-	seq         atomic.Uint64
-	rescan      chan struct{}
-	scanMu      sync.Mutex // сканирования не должны пересекаться
-	f2b         *fail2ban.Collector
+	recent       *model.RecentReport
+	opt          Options
+	mu           sync.RWMutex
+	snap         *model.Snapshot
+	lastSuccess  time.Time
+	owners       integrity.OwnerCache
+	combined     *model.Snapshot
+	combinedSelf []model.SystemFinding
+	taskNotice   i18n.Msg
+	self         *selfcheck.Monitor
+	baselines    *baseline.Monitor
+	seq          atomic.Uint64
+	rescan       chan struct{}
+	scanMu       sync.Mutex // сканирования не должны пересекаться
+	f2b          *fail2ban.Collector
 	// sockDropped — сколько сокетов не вошло в предел на этом
 	// сканировании (под scanMu: сканирования не пересекаются).
 	sockDropped      int
 	packetIncomplete bool
+	netIssues        []i18n.Msg
 }
 
 // New создаёт сканер.
@@ -112,7 +118,7 @@ func New(opt Options) *Scanner {
 	opt.Detect.ScanInterval = opt.Interval
 	s := &Scanner{opt: opt, rescan: make(chan struct{}, 1), f2b: fail2ban.NewCollector()}
 	if opt.Recent {
-		s.recent = &model.RecentReport{Time: time.Now(), Incomplete: true, Warnings: []i18n.Msg{i18n.T("warn.recent_pending")}}
+		s.recent = &model.RecentReport{Incomplete: true, Warnings: []i18n.Msg{i18n.T("warn.recent_pending")}}
 	}
 	return s
 }
@@ -143,23 +149,29 @@ func (s *Scanner) SelfFindings() []model.SystemFinding {
 
 // Snapshot возвращает последний снимок (nil до первого сканирования).
 func (s *Scanner) Snapshot() *model.Snapshot {
-	s.mu.RLock()
-	snap := s.snap
-	recent := s.recent
-	s.mu.RUnlock()
-	if snap == nil || (s.self == nil && recent == nil) {
-		return snap
-	}
-	// Снимки неизменяемы; самоконтроль обновляется даже при зависшем сканировании.
-	copy := *snap
-	copy.Recent = recent
 	findings := s.SelfFindings()
-	copy.System = append(append([]model.SystemFinding(nil), snap.System...), findings...)
-	copy.Warnings = append([]i18n.Msg(nil), snap.Warnings...)
-	for _, f := range findings {
-		copy.Warnings = append(copy.Warnings, f.Title)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.snap == nil || len(findings) == 0 && s.recent == nil && s.taskNotice.IsZero() {
+		return s.snap
 	}
-	return &copy
+	if s.combined != nil && s.combined.Seq == s.snap.Seq && s.combined.Recent == s.recent && reflect.DeepEqual(s.combinedSelf, findings) {
+		return s.combined
+	}
+	out := *s.snap
+	out.Recent = s.recent
+	if len(findings) > 0 {
+		out.System = append(out.System[:len(out.System):len(out.System)], findings...)
+		out.Warnings = out.Warnings[:len(out.Warnings):len(out.Warnings)]
+		for _, f := range findings {
+			out.Warnings = append(out.Warnings, f.Title)
+		}
+	}
+	if !s.taskNotice.IsZero() {
+		out.Warnings = append(out.Warnings[:len(out.Warnings):len(out.Warnings)], s.taskNotice)
+	}
+	s.combined, s.combinedSelf = &out, findings
+	return &out
 }
 
 // Inventory возвращает последний инвентарь, не дожидаясь следующего скана процессов.
@@ -182,6 +194,13 @@ func (s *Scanner) InventoryUpdates() <-chan struct{} {
 func (s *Scanner) History() *history.Store { return s.opt.History }
 
 // Interval возвращает период сканирования.
+func (s *Scanner) InventoryInterval() time.Duration {
+	if s.opt.Inventory != nil {
+		return s.opt.Inventory.Interval()
+	}
+	return 0
+}
+
 func (s *Scanner) Interval() time.Duration { return s.opt.Interval }
 
 // Rescan просит выполнить внеочередное сканирование (не блокирует).
@@ -197,28 +216,7 @@ func (s *Scanner) Run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
-	if !s.opt.Quick {
-		if s.opt.Advanced != nil {
-			workers.Add(1)
-			go func() { defer workers.Done(); s.opt.Advanced.Run(ctx, s.Snapshot) }()
-		}
-		if s.opt.Inventory != nil {
-			workers.Add(1)
-			go func() { defer workers.Done(); s.opt.Inventory.Run(ctx) }()
-		}
-		if s.opt.Rootkit != nil {
-			workers.Add(1)
-			go func() { defer workers.Done(); s.opt.Rootkit.Run(ctx) }()
-		}
-		if s.opt.Integrity != nil {
-			workers.Add(1)
-			go func() { defer workers.Done(); s.opt.Integrity.Run(ctx) }()
-		}
-		if s.opt.Recent {
-			workers.Add(1)
-			go func() { defer workers.Done(); s.runRecent(ctx) }()
-		}
-	}
+	startTasks := !s.opt.Quick
 	if s.self != nil {
 		workers.Add(1)
 		go func() { defer workers.Done(); s.self.Run(ctx) }()
@@ -229,8 +227,12 @@ func (s *Scanner) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if _, err := s.ScanOnce(); err != nil {
+		if _, err := s.scanOnce(ctx); err != nil && ctx.Err() == nil {
 			s.opt.Logger.Error(i18n.S("log.scan_error"), "err", err)
+		} else if startTasks && ctx.Err() == nil {
+			startTasks = false
+			workers.Add(1)
+			go func() { defer workers.Done(); s.background(ctx) }()
 		}
 		select {
 		case <-ctx.Done():
@@ -241,29 +243,9 @@ func (s *Scanner) Run(ctx context.Context) {
 	}
 }
 
-// Обход файлов не должен задерживать сканирование процессов и heartbeat.
-func (s *Scanner) runRecent(ctx context.Context) {
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
-	for {
-		now := time.Now()
-		recent := investigate.Recent(ctx, s.opt.FS.HostRoot, now.Add(-7*24*time.Hour), now)
-		if ctx.Err() != nil {
-			return
-		}
-		s.mu.Lock()
-		s.recent = recent
-		s.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 // ScanOnce выполняет одно полное сканирование.
-func (s *Scanner) ScanOnce() (*model.Snapshot, error) {
+func (s *Scanner) ScanOnce() (*model.Snapshot, error) { return s.scanOnce(context.Background()) }
+func (s *Scanner) scanOnce(runCtx context.Context) (*model.Snapshot, error) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	if s.opt.BeforeScan != nil {
@@ -272,25 +254,34 @@ func (s *Scanner) ScanOnce() (*model.Snapshot, error) {
 	start := time.Now()
 	s.sockDropped = 0
 	s.packetIncomplete = false
-	snap, err := s.collect(start)
+	snap, err := s.collect(runCtx, start)
 	if err != nil {
 		return nil, err
 	}
 
 	hist := s.opt.History
-	hist.Observe(start, snap.Processes)
 	// Поверхность атаки оценивается до анализа процессов: правило
 	// exposure берёт из неё опасные публичные порты.
 	addrs := s.opt.FS.LocalAddrs()
 	snap.Exposure = exposure.Build(exposure.Input{Procs: snap.Processes, Sockets: snap.Sockets, Addrs: addrs,
 		HostRoot: s.opt.FS.HostRoot, Allowed: s.opt.Detect.Allowed})
-	snap.Exposure.Incomplete = s.sockDropped > 0
+	if s.sockDropped > 0 {
+		s.netIssues = append(s.netIssues, i18n.T("warn.table_dropped", s.sockDropped))
+	}
+	if len(s.netIssues) > 0 {
+		snap.Exposure.Incomplete = true
+		snap.Exposure.Warnings = append(snap.Exposure.Warnings, s.netIssues...)
+	}
 	snap.Warnings = append(snap.Warnings, snap.Exposure.Warnings...)
 	paths := map[string]bool{}
 	for _, p := range snap.Processes {
 		paths[p.Exe] = true
 	}
-	owners, ownerErr := integrity.OwnersIncluding(s.opt.FS.HostRoot, paths)
+	owners, ownerErr := s.owners.Lookup(runCtx, s.opt.FS.HostRoot, paths)
+	if runCtx.Err() != nil {
+		return nil, runCtx.Err()
+	}
+	hist.Observe(start, snap.Processes)
 	ctx := &detect.Context{Owners: owners, Cfg: s.opt.Detect, ByPID: pidMap(snap.Processes), Counters: hist.Counters, Now: start, Exposed: exposedByInode(snap.Exposure)}
 	advancedMissing := 0
 	if s.opt.Advanced != nil {
@@ -300,6 +291,9 @@ func (s *Scanner) ScanOnce() (*model.Snapshot, error) {
 	snap.System = append(detect.SystemChecksWithContext(s.opt.FS.HostRoot, start, s.opt.Detect, owners, snap.Processes), exposure.SystemFindings(snap.Exposure)...)
 	if ownerErr != nil {
 		snap.System = append(snap.System, model.SystemFinding{Path: "/var/lib/dpkg", Risk: model.RiskInfo, Finding: model.Finding{ID: "package_ownership_unavailable", Title: i18n.T("rule.package_ownership_unavailable.title"), Category: model.CatInfo, Recommendation: i18n.T("rule.package_ownership_unavailable.rec")}})
+	}
+	if snap.Exposure.Incomplete {
+		snap.System = append(snap.System, model.SystemFinding{Risk: model.RiskInfo, Finding: model.Finding{ID: "network_inventory_unavailable", Category: model.CatInfo, Title: i18n.T("warn.table_incomplete"), Evidence: s.netIssues}})
 	}
 	if s.packetIncomplete {
 		snap.System = append(snap.System, model.SystemFinding{Risk: model.RiskInfo, Finding: model.Finding{ID: "packet_inventory_unavailable", Category: model.CatInfo, Title: i18n.T("warn.packet_incomplete")}})
@@ -339,11 +333,11 @@ func (s *Scanner) ScanOnce() (*model.Snapshot, error) {
 	// Сетевая нагрузка: таблицы сокетов уже прочитаны, остаётся собрать
 	// агрегаты по портам и источникам и сверить их с порогами.
 	if nl := s.opt.NetLoad; nl != nil {
-		snap.NetLoad = nl.Build(netload.Input{Now: start, Sockets: snap.Sockets, Dropped: s.sockDropped, Addrs: addrs})
+		snap.NetLoad = nl.Build(netload.Input{Now: start, Incomplete: snap.Exposure.Incomplete, Sockets: snap.Sockets, Dropped: s.sockDropped, Addrs: addrs})
 		snap.System = append(snap.System, nl.Findings()...)
 	}
 	if s.opt.Rootkit != nil {
-		snap.System = append(snap.System, s.opt.Rootkit.Check(context.Background())...)
+		snap.System = append(snap.System, s.opt.Rootkit.Check(runCtx)...)
 	}
 	if s.opt.Inventory != nil {
 		snap.Inventory = s.opt.Inventory.Report()
@@ -429,7 +423,7 @@ var (
 )
 
 // collect читает все процессы и сокеты.
-func (s *Scanner) collect(now time.Time) (*model.Snapshot, error) {
+func (s *Scanner) collect(ctx context.Context, now time.Time) (*model.Snapshot, error) {
 	fs := s.opt.FS
 	pids, err := fs.PIDs()
 	if err != nil {
@@ -450,6 +444,9 @@ func (s *Scanner) collect(now time.Time) (*model.Snapshot, error) {
 	bpfBudget := 2048
 	cmdBudget, filesBudget, mapsBudget, envBudget := scanCmdlineBudget, scanFilesBudget, scanMapsBudget, scanEnvBudget
 	for _, pid := range pids {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		lim := procfs.Limits{BPF: min(bpfBudget, 128), Cmdline: min(fs.MaxCmdline, max(cmdBudget, minCmdline)), Files: min(fs.MaxFiles, filesBudget), Maps: min(1<<20, max(0, mapsBudget)), Env: min(8<<20, max(0, envBudget))}
 		if fs.MaxCmdline <= 0 {
 			lim.Cmdline = min(procfs.DefaultMaxCmdline, max(cmdBudget, minCmdline))
@@ -526,7 +523,10 @@ func (s *Scanner) collect(now time.Time) (*model.Snapshot, error) {
 		}
 	}
 
-	snap.Sockets = s.attachSockets(raws, byPID)
+	snap.Sockets = s.attachSockets(ctx, raws)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	snap.Processes = procs
 	for _, p := range procs {
 		snap.ByKey[p.Key] = p
@@ -537,7 +537,7 @@ func (s *Scanner) collect(now time.Time) (*model.Snapshot, error) {
 
 // attachSockets читает таблицы сокетов каждого сетевого пространства
 // имён и связывает сокеты с процессами по inode из /proc/PID/fd.
-func (s *Scanner) attachSockets(raws []*procfs.Raw, byPID map[int]*model.Process) []model.Socket {
+func (s *Scanner) attachSockets(ctx context.Context, raws []*procfs.Raw) []model.Socket {
 	fs := s.opt.FS
 	nsPID := map[string]int{}
 	for _, r := range raws {
@@ -548,12 +548,15 @@ func (s *Scanner) attachSockets(raws []*procfs.Raw, byPID map[int]*model.Process
 	}
 	// Inode сокетов уникальны в пределах системы, поэтому одна карта на
 	// все пространства имён.
-	byInode := map[uint64]model.Socket{}
-	var unowned []model.Socket
+	byInode := map[uint64]*model.Socket{}
 	packetBudget := 10000
 	packetNamespaces := 128
+	var tables procfs.SocketTables
 	readTables := func(pid int, ns string) {
-		socks, dropped := fs.ReadNetTables(pid, ns)
+		if ctx.Err() != nil {
+			return
+		}
+		fs.AppendNetTables(ctx, pid, ns, &tables)
 		var packet []model.Socket
 		if packetBudget <= 0 || packetNamespaces <= 0 {
 			s.packetIncomplete = true
@@ -570,18 +573,9 @@ func (s *Scanner) attachSockets(raws []*procfs.Raw, byPID map[int]*model.Process
 			}
 			packetBudget -= len(packet)
 		}
-		socks = append(socks, packet...)
-		s.sockDropped += dropped
-		for _, sk := range socks {
-			if sk.Inode == 0 {
-				// TIME_WAIT и т. п.: у сокета больше нет владельца.
-				if sk.Proto != "unix" {
-					unowned = append(unowned, sk)
-				}
-				continue
-			}
-			if _, dup := byInode[sk.Inode]; !dup {
-				byInode[sk.Inode] = sk
+		for _, sk := range packet {
+			if sk.Inode != 0 {
+				byInode[sk.Inode] = &sk
 			}
 		}
 	}
@@ -597,8 +591,15 @@ func (s *Scanner) attachSockets(raws []*procfs.Raw, byPID map[int]*model.Process
 		readTables(nsPID[ns], ns)
 	}
 
-	owned := map[uint64]bool{}
-	var all []model.Socket
+	s.sockDropped, s.netIssues = tables.Dropped, tables.Issues
+	// Таблицы больше не растут. Индекс ссылается на строки без копий сокетов.
+	for i := range tables.Sockets {
+		sk := &tables.Sockets[i]
+		if sk.Inode != 0 && byInode[sk.Inode] == nil {
+			byInode[sk.Inode] = sk
+		}
+	}
+	all := make([]model.Socket, 0, len(tables.Sockets)+10000-packetBudget)
 	for _, r := range raws {
 		p := r.Proc
 		inodes := make([]uint64, 0, len(r.SocketInodes))
@@ -607,25 +608,29 @@ func (s *Scanner) attachSockets(raws []*procfs.Raw, byPID map[int]*model.Process
 		}
 		sort.Slice(inodes, func(i, j int) bool { return inodes[i] < inodes[j] })
 		for _, ino := range inodes {
-			sk, ok := byInode[ino]
-			if !ok {
+			row := byInode[ino]
+			if row == nil {
 				continue
 			}
+			sk := *row
 			sk.PID, sk.ProcKey, sk.ProcName, sk.User = p.PID, p.Key, p.Name, p.User
 			p.Sockets = append(p.Sockets, sk)
-			if sk.Proto != "unix" && !owned[ino] {
-				owned[ino] = true
-				all = append(all, sk)
+			if row.PID == 0 {
+				*row = sk
 			}
 		}
 	}
-	// Сокеты без найденного владельца (нет прав на fd или сокет ядра).
-	for ino, sk := range byInode {
-		if !owned[ino] && sk.Proto != "unix" {
+	// В общий список попадают и сокеты без владельца, в том числе с нулевым inode.
+	for _, sk := range byInode {
+		if sk.Proto != "unix" {
+			all = append(all, *sk)
+		}
+	}
+	for _, sk := range tables.Sockets {
+		if sk.Inode == 0 && sk.Proto != "unix" {
 			all = append(all, sk)
 		}
 	}
-	all = append(all, unowned...)
 	sort.SliceStable(all, func(i, j int) bool {
 		if all[i].State != all[j].State {
 			return all[i].State == "LISTEN"

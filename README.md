@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 What the installer does:
 
 1. Clones the repository into `/opt/serversecuritygo`. The repository is public, so no deploy key is needed.
-2. Builds the binary from source if Go 1.27.4+ is installed. Otherwise it downloads a prebuilt binary from [GitHub Releases](https://github.com/Zagorsky17/ServerSecurityGo/releases) and verifies its SHA256. Go is not required on the server.
+2. Builds from source with Go 1.27.5 or later. Otherwise the installer needs [GitHub CLI](https://cli.github.com/) with `gh attestation verify`. It verifies SHA-256 and the signed provenance of the [release binary](https://github.com/Zagorsky17/ServerSecurityGo/releases) against the repository, release workflow, tag and checked-out commit before running it. Verification fails if `provenance.json` is missing.
 3. Creates `/opt/serversecuritygo/.env` from `.env.example` with permissions `600`.
 4. Installs the optional `serversecuritygo.service` without enabling or starting it.
 5. Creates the link `/usr/local/bin/serversecuritygo`, so the interface opens with a single command.
@@ -336,7 +336,11 @@ The data comes from `/proc` only: `net/netstat`, `net/snmp`, `net/sockstat`, `ne
 
 **False positives.** For a site behind a CDN every visitor arrives from the CDN's addresses — put its ranges into `SSG_NET_TRUSTED_NETS` and they will no longer count as flood sources (the table marks them as trusted). For private networks and for subnets the threshold is automatically four times higher. Outgoing connections of the server never become sources, nor do connections to itself. Relative thresholds ("N times the usual") do not apply until there are six hours of metrics. Any finding can be suppressed by an allowlist rule with its ID.
 
-**Protecting the scanner itself.** During an attack `/proc/net/tcp` grows to hundreds of thousands of lines, so the number of sockets per network namespace is capped by `SSG_NET_MAX_SOCKETS` (100,000, about 200 bytes per socket); beyond the cap sockets are skipped and `net_table_truncated` appears. The per-address aggregates are size-capped too.
+**Socket coverage.** The scanner streams network tables and keeps up to `SSG_NET_MAX_SOCKETS` entries per scan (100,000 by default) across all namespaces. TCP listeners and unconnected UDP sockets take priority. `net_table_truncated` indicates omitted sockets. Missing, unreadable or malformed tables make the inventory incomplete. AF_PACKET has a separate limit.
+
+The overview shows the last measurement per source. After three missed intervals the data is marked stale. A dash in the metrics panel means the measurement is unavailable. The event log retries failed writes on subsequent scans and at shutdown, with up to 2 MiB pending in memory. The status shows pending bytes, corrupt records and losses. Pending events may be lost on exit if storage remains unavailable.
+
+Full mode runs background scans one at a time and slows them down under CPU, memory or disk pressure. The terminal loads details for the selected panel from compatible services. The browser pauses automatic refresh in hidden tabs.
 
 ### UFW and PID sweep timing
 
@@ -506,7 +510,7 @@ All variables are listed with detailed comments (in Russian) in [`.env.example`]
 | `SSG_NET_CONN_PER_IP` | `200` | connections from one address for `net_conn_flood_ip` |
 | `SSG_NET_SURGE_FACTOR` | `5` | how many times the usual counts as a surge |
 | `SSG_NET_TRUSTED_NETS` | — | trusted networks (CDN, proxy): never counted as flood sources |
-| `SSG_NET_MAX_SOCKETS` | `100000` | socket limit per network namespace |
+| `SSG_NET_MAX_SOCKETS` | `100000` | combined TCP, UDP and Unix socket limit across all namespaces |
 
 Exited-process history is limited to 4096 records and an 8 MiB budget (strings and accounting overhead). The oldest exited records are removed when either limit is reached, with a `history_trimmed` event; active processes are retained. Retention is a maximum age, not a guaranteed history depth. `state.json` is limited to 16 MiB: an oversized or unsafe file causes a startup error and remains untouched. Back up that file before moving it aside. New command lines redact quoted assignments; existing data and archives are not automatically scrubbed.
 
@@ -688,7 +692,7 @@ For a bounded repeatability run on the synthetic `/proc` fixture with temporary 
 SSG_TEST_SOAK_DURATION=20m go test ./internal/scanner -run '^TestDiagnosticStability$' -count=1 -timeout 25m -v
 ```
 
-Requires Go 1.27.4 or newer; there are no external modules.
+Requires Go 1.27.5 or newer; there are no external modules.
 
 ```bash
 make build        # bin/serversecuritygo for the current OS

@@ -107,6 +107,8 @@ type Sample struct {
 	Nets      []NetRate   `json:"nets"`
 	Parts     []Partition `json:"parts"`
 	UptimeSec float64     `json:"uptimeSec"`
+	OOMKnown  bool        `json:"oomKnown"`
+	Missing   []string    `json:"missing,omitempty"`
 	OOMKills  uint64      `json:"oomKills"`
 	// VM — сервер виртуальный (есть смысл смотреть на steal).
 	VM bool `json:"vm"`
@@ -135,7 +137,10 @@ func readProc(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxProcFile))
+	data, err := io.ReadAll(io.LimitReader(f, maxProcFile+1))
+	if len(data) > maxProcFile {
+		return "", io.ErrShortBuffer
+	}
 	return string(data), err
 }
 
@@ -153,6 +158,9 @@ func (c *Collector) readRaw(now time.Time) (raw, error) {
 		return r, err
 	}
 	r.cpu, r.cores = ParseStat(stat)
+	if r.cpu.Total() <= 0 {
+		return r, &os.PathError{Op: "parse", Path: c.procPath("stat"), Err: os.ErrInvalid}
+	}
 	if s, err := readProc(c.procPath("diskstats")); err == nil {
 		r.disks = ParseDiskstats(s)
 	}
@@ -167,20 +175,19 @@ func (c *Collector) readRaw(now time.Time) (raw, error) {
 
 // readPSI читает /proc/pressure/*; nil — ядро без PSI (до 4.20 или
 // psi=0 в параметрах загрузки).
-func (c *Collector) readPSI() *PSI {
+func (c *Collector) readPSI(sample *Sample) *PSI {
 	var p PSI
 	any := false
 	for _, f := range []struct {
-		file string
-		dst  *float64
-	}{{"cpu", &p.CPU}, {"memory", &p.Mem}, {"io", &p.IO}} {
+		file, key string
+		dst       *float64
+	}{{"cpu", KeyPSICPU, &p.CPU}, {"memory", KeyPSIMem, &p.Mem}, {"io", KeyPSIIO, &p.IO}} {
 		s, err := readProc(c.procPath("pressure", f.file))
-		if err != nil {
-			continue
-		}
-		if _, avg60, ok := ParsePressure(s); ok {
+		if _, avg60, ok := ParsePressure(s); err == nil && ok {
 			any = true
 			*f.dst = avg60
+		} else {
+			sample.Missing = append(sample.Missing, f.key)
 		}
 	}
 	if !any {

@@ -125,3 +125,5 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 	}
 }
+
+func (r *Runner) Interval() time.Duration { return r.opt.Interval }

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Zagorsky17/ServerSecurityGo/internal/metrics"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
 )
 
@@ -78,5 +79,21 @@ func TestLoginGroupsPreserveEveryRecord(t *testing.T) {
 	}
 	if !merged || !reflect.DeepEqual(before, events) {
 		t.Fatal("lost group or mutated input")
+	}
+}
+
+func TestIndependentSourceAge(t *testing.T) {
+	now := time.Now()
+	snap := &model.Snapshot{Time: now, Auth: &model.AuthReport{Time: now.Add(-30 * time.Second)}, Inventory: &model.FileInventory{Time: now.Add(-2 * time.Hour)}}
+	st := BuildStatus(Status{Interval: 1, Metrics: &metrics.Brief{Time: now.Add(-time.Hour), Stale: true}, Audit: AuditBrief{Enabled: true, Time: now.Add(-time.Hour)}}, snap)
+	st.CheckSources(snap, time.Minute, 6*time.Hour)
+	stale := 0
+	for _, src := range st.Sources {
+		if src.Stale {
+			stale++
+		}
+	}
+	if stale != 2 || len(st.Warnings) != 2 || len(snap.Warnings) != 0 {
+		t.Fatal(st.Sources, st.Warnings)
 	}
 }

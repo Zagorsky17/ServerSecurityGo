@@ -211,7 +211,8 @@ func (m *Monitor) Findings() []model.SystemFinding {
 
 // rawCounters — сырые счётчики одного чтения /proc/net/*.
 type rawCounters struct {
-	time time.Time
+	time                          time.Time
+	hasOrphan, hasDev, hasSoftnet bool
 	// TcpExt и Tcp/Udp из netstat и snmp.
 	tcpExt, tcp, udp map[string]uint64
 	// Сокеты по состояниям из sockstat (+ sockstat6).
@@ -272,7 +273,10 @@ func (m *Monitor) read(now time.Time) rawCounters {
 		}
 		st := ParseSockstat(data)
 		r.tcpInuse += st["TCP"]["inuse"]
-		r.tcpOrphan += st["TCP"]["orphan"]
+		if v, ok := st["TCP"]["orphan"]; ok {
+			r.hasOrphan = true
+			r.tcpOrphan += v
+		}
 		r.tcpTW += st["TCP"]["tw"]
 		r.udpInuse += st["UDP"]["inuse"]
 	}
@@ -290,9 +294,11 @@ func (m *Monitor) read(now time.Time) rawCounters {
 	}
 	if data, err := readFile(m.path("net", "softnet_stat")); err == nil {
 		r.softnetDropped, r.softnetSqueeze = ParseSoftnet(data)
+		r.hasSoftnet = len(strings.Fields(strings.SplitN(data, "\n", 2)[0])) >= 3
 	}
 	if data, err := readFile(m.path("net", "dev")); err == nil {
 		for _, n := range parseNetDev(data) {
+			r.hasDev = true
 			r.rxDrops += n.rxDrop + n.rxFifo
 			r.rxPackets += n.rxPackets
 			r.txPackets += n.txPackets
@@ -355,7 +361,8 @@ func (m *Monitor) Sample(now time.Time, dt float64) map[string]float64 {
 	m.prev = r
 	c := counters(r, prev, dt)
 	m.counters = c
-	m.conntrack = conntrackInfo(r, prev, dt)
+	ct := conntrackInfo(r, prev, dt)
+	m.conntrack = ct
 	m.counterFindings = m.checkCounters(now, c, m.conntrack)
 	m.rebuildFindings()
 	// rep.Active не обновляется: отчёт уже отдан снимку сканера.
@@ -371,7 +378,10 @@ func (m *Monitor) Sample(now time.Time, dt float64) map[string]float64 {
 		KeyOrphan:        float64(c.TCPOrphan),
 		KeyRetrans:       c.RetransSegs,
 	}
-	if ct := m.conntrack; ct != nil {
+	for _, key := range c.Missing {
+		delete(out, key)
+	}
+	if ct != nil {
 		out[KeyConntrackPct] = ct.Percent
 	}
 	return out
@@ -381,16 +391,52 @@ func (m *Monitor) Sample(now time.Time, dt float64) map[string]float64 {
 // считается от загрузки системы — скорости в нём средние, поэтому он
 // помечается Average и признаки по нему не выдаются.
 func counters(r, prev rawCounters, dt float64) model.NetLoadCounters {
-	c := model.NetLoadCounters{
+	c := model.NetLoadCounters{Time: r.time,
 		CurrEstab: int(r.tcp["CurrEstab"]), TCPInuse: int(r.tcpInuse), TCPOrphan: int(r.tcpOrphan),
 		TCPTimeWait: int(r.tcpTW), UDPInuse: int(r.udpInuse), MaxSynBacklog: r.maxSynBacklog,
 		MaxOrphans: r.maxOrphans, SomaxConn: r.somaxconn, SynCookies: r.synCookies,
+	}
+	miss := func(keys ...string) { c.Missing = append(c.Missing, keys...) }
+	if _, ok := r.tcp["CurrEstab"]; !ok {
+		miss(KeyEstab)
+	}
+	if !r.hasOrphan {
+		miss(KeyOrphan)
+	}
+	pair := func(a, b map[string]uint64, k string) bool {
+		_, current := a[k]
+		_, previous := b[k]
+		return current && previous && dt > 0
+	}
+	if !pair(r.tcpExt, prev.tcpExt, "SyncookiesSent") {
+		miss(KeySynRate)
+	}
+	if !pair(r.tcpExt, prev.tcpExt, "SyncookiesFailed") {
+		miss(KeyCookiesFailed)
+	}
+	if !pair(r.tcpExt, prev.tcpExt, "ListenOverflows") || !pair(r.tcpExt, prev.tcpExt, "ListenDrops") {
+		miss(KeyListenDrops)
+	}
+	if !pair(r.tcp, prev.tcp, "RetransSegs") {
+		miss(KeyRetrans)
+	}
+	if !pair(r.udp, prev.udp, "InErrors") || !pair(r.udp, prev.udp, "RcvbufErrors") {
+		miss(KeyUDPErrors)
+	}
+	if !r.hasDev || !prev.hasDev || dt <= 0 {
+		miss("pps_in", "pps_out")
+	}
+	if !r.hasDev || !prev.hasDev || !r.hasSoftnet || !prev.hasSoftnet || dt <= 0 {
+		miss(KeyRxDrops)
 	}
 	if prev.time.IsZero() || dt <= 0 {
 		c.Average = true
 		return c
 	}
 	d := func(m map[string]uint64, p map[string]uint64, key string) float64 {
+		if !pair(m, p, key) {
+			return 0
+		}
 		return rate(m[key], p[key], dt)
 	}
 	c.CookiesSent = d(r.tcpExt, prev.tcpExt, "SyncookiesSent")
@@ -407,11 +453,15 @@ func counters(r, prev rawCounters, dt float64) model.NetLoadCounters {
 	c.UDPNoPorts = d(r.udp, prev.udp, "NoPorts")
 	c.UDPInErrors = d(r.udp, prev.udp, "InErrors")
 	c.UDPRcvbufErrors = d(r.udp, prev.udp, "RcvbufErrors")
-	c.RxDrops = rate(r.rxDrops, prev.rxDrops, dt)
-	c.SoftnetDropped = rate(r.softnetDropped, prev.softnetDropped, dt)
-	c.TimeSqueeze = rate(r.softnetSqueeze, prev.softnetSqueeze, dt)
-	c.PPSIn = rate(r.rxPackets, prev.rxPackets, dt)
-	c.PPSOut = rate(r.txPackets, prev.txPackets, dt)
+	if r.hasDev && prev.hasDev {
+		c.RxDrops = rate(r.rxDrops, prev.rxDrops, dt)
+		c.PPSIn = rate(r.rxPackets, prev.rxPackets, dt)
+		c.PPSOut = rate(r.txPackets, prev.txPackets, dt)
+	}
+	if r.hasSoftnet && prev.hasSoftnet {
+		c.SoftnetDropped = rate(r.softnetDropped, prev.softnetDropped, dt)
+		c.TimeSqueeze = rate(r.softnetSqueeze, prev.softnetSqueeze, dt)
+	}
 	return c
 }
 
