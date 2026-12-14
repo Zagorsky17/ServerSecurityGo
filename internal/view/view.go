@@ -17,6 +17,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/metrics"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/netload"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/telemetry"
 )
 
 // Summary — облегчённое представление процесса для таблиц.
@@ -211,25 +212,32 @@ type PortBrief struct {
 }
 
 type Status struct {
-	Ports          *PortBrief      `json:"ports,omitempty"`
-	Panels         *Panels         `json:"panels,omitempty"`
-	Sources        []SourceState   `json:"sources,omitempty"`
-	Journal        history.Journal `json:"journal"`
-	Version        string          `json:"version"`
-	Auth           bool            `json:"auth"`
-	CSRF           string          `json:"csrf"`
-	Demo           bool            `json:"demo"`
-	Interval       float64         `json:"interval"`
-	Stale          bool            `json:"stale"`
-	Ready          bool            `json:"ready"`
-	Time           time.Time       `json:"time"`
-	Seq            uint64          `json:"seq"`
-	DurationMs     int64           `json:"durationMs"`
-	Host           model.HostInfo  `json:"host"`
-	Stats          model.Stats     `json:"stats"`
-	Warnings       []i18n.Msg      `json:"warnings"`
-	SystemFindings int             `json:"systemFindings"`
-	Audit          AuditBrief      `json:"audit"`
+	Dashboard        []Row             `json:"dashboard,omitempty"`
+	Profiles         []Profile         `json:"profiles,omitempty"`
+	Diagnostics      *telemetry.Report `json:"diagnostics,omitempty"`
+	Latest           []model.Event     `json:"latest,omitempty"`
+	SystemCritical   int               `json:"systemCritical"`
+	SystemHigh       int               `json:"systemHigh"`
+	SystemIncomplete int               `json:"systemIncomplete"`
+	Ports            *PortBrief        `json:"ports,omitempty"`
+	Panels           *Panels           `json:"panels,omitempty"`
+	Sources          []SourceState     `json:"sources,omitempty"`
+	Journal          history.Journal   `json:"journal"`
+	Version          string            `json:"version"`
+	Auth             bool              `json:"auth"`
+	CSRF             string            `json:"csrf"`
+	Demo             bool              `json:"demo"`
+	Interval         float64           `json:"interval"`
+	Stale            bool              `json:"stale"`
+	Ready            bool              `json:"ready"`
+	Time             time.Time         `json:"time"`
+	Seq              uint64            `json:"seq"`
+	DurationMs       int64             `json:"durationMs"`
+	Host             model.HostInfo    `json:"host"`
+	Stats            model.Stats       `json:"stats"`
+	Warnings         []i18n.Msg        `json:"warnings"`
+	SystemFindings   int               `json:"systemFindings"`
+	Audit            AuditBrief        `json:"audit"`
 	// Fail2ban — есть, только если fail2ban установлен: по этому полю
 	// интерфейсы показывают или скрывают раздел.
 	Fail2ban *Fail2banBrief `json:"fail2ban,omitempty"`
@@ -268,6 +276,15 @@ func BuildStatus(st Status, snap *model.Snapshot) Status {
 	st.Warnings = snap.Warnings[:len(snap.Warnings):len(snap.Warnings)]
 	st.Panels = &Panels{Logins: snap.Auth != nil, Timeline: snap.Auth != nil || snap.Recent != nil, Learning: snap.Learning != nil}
 	for _, f := range snap.System {
+		if f.Risk == model.RiskCritical {
+			st.SystemCritical++
+		}
+		if f.Risk >= model.RiskHigh {
+			st.SystemHigh++
+		}
+		if f.Incomplete() {
+			st.SystemIncomplete++
+		}
 		if f.Risk >= model.RiskLow {
 			st.SystemFindings++
 		}
@@ -311,7 +328,22 @@ func (st *Status) CheckSources(snap *model.Snapshot, auditInterval, inventoryInt
 		}
 	}
 	old := func(at time.Time, d time.Duration) bool { return d > 0 && time.Since(at) > 3*d }
-	add(i18n.T("tui.panel.procs"), snap.Time, st.Stale, false)
+	var scanErr, metricErr bool
+	if st.Diagnostics != nil {
+		for _, task := range st.Diagnostics.Tasks {
+			if !task.Failed {
+				continue
+			}
+			switch task.Name.Key {
+			case "tui.panel.procs":
+				scanErr = true
+			case "tui.panel.metrics":
+				metricErr = true
+			}
+		}
+	}
+	st.Stale = st.Stale || scanErr
+	add(i18n.T("tui.panel.procs"), snap.Time, st.Stale, scanErr)
 	if x := snap.Exposure; x != nil {
 		add(i18n.T("tui.panel.ports"), snap.Time, st.Stale, x.Incomplete)
 	}
@@ -334,15 +366,22 @@ func (st *Status) CheckSources(snap *model.Snapshot, auditInterval, inventoryInt
 		add(i18n.T("tui.source.inventory"), x.Time, old(x.Time, inventoryInterval), x.Incomplete)
 	}
 	if a := st.Audit; a.Enabled {
-		add(i18n.T("tui.panel.audit"), a.Time, old(a.Time, auditInterval), false)
+		add(i18n.T("tui.panel.audit"), a.Time, old(a.Time, auditInterval), a.Unknown > 0)
 	}
 	if m := st.Metrics; m != nil {
-		add(i18n.T("tui.panel.metrics"), m.Time, m.Stale, false)
+		if metricErr && !m.Stale {
+			copy := *m
+			copy.Stale = true
+			st.Metrics = &copy
+			m = st.Metrics
+		}
+		add(i18n.T("tui.panel.metrics"), m.Time, m.Stale, metricErr)
 		if len(m.Missing) > 0 {
 			st.Sources[len(st.Sources)-1].Incomplete = true
 			st.Warnings = append(st.Warnings, i18n.T("warn.metric_missing", strings.Join(m.Missing, ", ")))
 		}
 	}
+	st.dashboard()
 }
 
 func (st *Status) CheckJournal(j history.Journal) {

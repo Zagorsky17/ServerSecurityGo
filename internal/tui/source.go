@@ -188,6 +188,12 @@ func (l *LocalSource) fetchPanel(panel panelID, prev *Data) (*Data, error) {
 	if l.met != nil {
 		st.Metrics = l.met.Brief()
 	}
+	st.Latest = l.sc.History().Events(3)
+	if l.audit != nil {
+		st.Diagnostics = l.sc.Diagnostics(l.audit)
+	} else {
+		st.Diagnostics = l.sc.Diagnostics(nil)
+	}
 	st.CheckSources(snap, auditInterval, l.sc.InventoryInterval())
 	d := &Data{Status: st, panel: panel, partial: panel != nPanels}
 	if d.reuse(prev) {

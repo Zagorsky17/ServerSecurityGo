@@ -19,6 +19,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/telemetry"
 )
 
 type Options struct {
@@ -33,6 +34,7 @@ type Options struct {
 type allowState struct{ Path, Hash string }
 
 type Monitor struct {
+	telemetry.Meter
 	opt                      Options
 	checkMu                  sync.Mutex
 	mu                       sync.RWMutex
@@ -124,6 +126,9 @@ func (m *Monitor) fresh(now time.Time) bool {
 func (m *Monitor) Check(now time.Time) {
 	m.checkMu.Lock()
 	defer m.checkMu.Unlock()
+	m.Start(i18n.T("tui.task.self"), m.period())
+	failed := false
+	defer func() { m.Finish(failed) }()
 	var findings []model.SystemFinding
 	next := make(map[string]string)
 	add := func(id, path string, risk model.Risk, title, rec i18n.Msg, token string) {
@@ -136,6 +141,7 @@ func (m *Monitor) Check(now time.Time) {
 		}
 	}
 	unknown := func(path string, err error) {
+		failed = true
 		add("self_check_unavailable", path, model.RiskMedium, i18n.T("rule.self_check_unavailable.title", path), i18n.T("rule.self_check_unavailable.rec"), path+err.Error())
 		findings[len(findings)-1].Evidence = []i18n.Msg{i18n.L(err.Error())}
 	}
@@ -278,12 +284,15 @@ func (m *Monitor) saveAllow(state allowState) error {
 	return os.Rename(f.Name(), filepath.Join(m.opt.DataDir, "self-allowlist.json"))
 }
 
-func (m *Monitor) Run(ctx context.Context) {
+func (m *Monitor) period() time.Duration {
 	interval := 5 * time.Second
 	if m.notify.interval > 0 {
 		interval = min(interval, m.notify.interval)
 	}
-	t := time.NewTicker(interval)
+	return interval
+}
+func (m *Monitor) Run(ctx context.Context) {
+	t := time.NewTicker(m.period())
 	defer t.Stop()
 	for {
 		select {

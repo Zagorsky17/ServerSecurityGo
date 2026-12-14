@@ -800,8 +800,8 @@ func TestNoFail2banPanel(t *testing.T) {
 	a.w, a.h = 160, 45
 	a.load()
 	s := screen(a)
-	// Без fail2ban панелей десять: «Метрики» и «Сетевая нагрузка» в конце.
-	if strings.Contains(s, "fail2ban") || !strings.Contains(s, "[7] UFW") || !strings.Contains(s, "[9] Система") || !strings.Contains(s, "1-9/Tab") {
+	// Отключённый fail2ban не оставляет пустого номера.
+	if strings.Contains(s, "fail2ban") || a.panelNum(pUFW) != 7 || a.panelNum(pSys) != 9 || !strings.Contains(s, "Сканер") {
 		t.Errorf("панели без fail2ban:\n%s", s)
 	}
 	press(a, r('9'))
@@ -817,10 +817,14 @@ func TestNoFail2banPanel(t *testing.T) {
 		t.Errorf("0 → %d, нужна «Сетевая нагрузка»", a.focus)
 	}
 	press(a, Key{Kind: KeyTab})
+	if a.focus != pScanner {
+		t.Fatal("scanner", a.focus)
+	}
+	press(a, Key{Kind: KeyTab})
 	if a.focus != pStatus {
 		t.Errorf("Tab после последней панели: %d", a.focus)
 	}
-	if a.minHeight() != 13 {
+	if a.minHeight() != 14 {
 		t.Errorf("минимальная высота без fail2ban: %d", a.minHeight())
 	}
 }
@@ -1262,5 +1266,83 @@ func TestLocalActivePanel(t *testing.T) {
 			t.Fatalf("unexpected processes on %v", p)
 		}
 		a.render()
+	}
+}
+
+func TestDashboardAcrossSizesAndModes(t *testing.T) {
+	a, out := newTestApp(t, 80, 24)
+	a.focus = pStatus
+	a.load()
+	for _, size := range [][2]int{{80, 24}, {120, 35}, {160, 45}} {
+		a.w, a.h = size[0], size[1]
+		for range 3 {
+			s := screen(a)
+			for _, text := range []string{"CRITICAL", "HIGH", "⚠", "Обзор", "Процессы", "Сеть", "Безопасность", "Ресурсы", "История", "Сканер"} {
+				if !strings.Contains(s, text) {
+					t.Fatal(size, text, s)
+				}
+			}
+			for range 5 {
+				press(a, r('P'))
+				if !strings.Contains(screen(a), "CRITICAL") {
+					t.Fatal("profile hid critical")
+				}
+			}
+			press(a, r('D'))
+		}
+	}
+	press(a, r('['))
+	if a.focus != pScanner || !strings.Contains(screen(a), "RSS") {
+		t.Fatal(screen(a))
+	}
+	a.draw()
+	out.Reset()
+	a.draw()
+	if out.Len() != 0 {
+		t.Fatal("unchanged frame")
+	}
+	press(a, r(']'), Key{Kind: KeyEnter})
+	if a.focus != pSusp {
+		t.Fatal("overview link", a.focus)
+	}
+	press(a, r('3'), Key{Kind: KeyDown})
+	before, _ := a.selectedProc()
+	press(a, r('s'))
+	if p, _ := a.selectedProc(); p.Key != before.Key {
+		t.Fatal("selection moved", p.Key, before.Key)
+	}
+	for i, p := range a.data.Procs {
+		if p.Key == before.Key {
+			a.data.Procs = append(a.data.Procs[:i], a.data.Procs[i+1:]...)
+			break
+		}
+	}
+	a.rebuild()
+	if !strings.Contains(a.msg, before.Key) {
+		t.Fatal(a.msg)
+	}
+}
+
+func TestMetricDisplayAndEarlyPeak(t *testing.T) {
+	a := New(Options{})
+	now := time.Now()
+	pts := []metrics.Point{{T: now, Avg: 12, Max: 99}, {T: now.Add(time.Second), Avg: 12, Max: 13}, {T: now.Add(time.Minute), Avg: 12, Max: 13}}
+	for _, rng := range []string{metrics.RangeDay, metrics.RangeMonth} {
+		a.data = &Data{Metrics: &metrics.View{Now: &metrics.Sample{}, Range: rng, Current: map[string]float64{"cpu": 87}, Series: map[string][]metrics.Point{"cpu": pts}}}
+		a.buildMetrics()
+		row := a.mrows[0]
+		if row.Avg != 12 || a.metricNow(row) != "87.0" {
+			t.Fatal(row)
+		}
+		delete(a.data.Metrics.Current, "cpu")
+		if a.metricNow(row) != "—" {
+			t.Fatal("missing now")
+		}
+	}
+	if got := []rune(metricSpark(pts, 4)); len(got) != 4 || got[0] != '█' || got[1] != '·' {
+		t.Fatal(string(got))
+	}
+	if got := []rune(spark([]int{0, 60, 0, 1, 1, 1, 1, 1}, 2)); got[0] != '█' {
+		t.Fatal(string(got))
 	}
 }

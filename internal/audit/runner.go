@@ -14,6 +14,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/investigate"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/telemetry"
 )
 
 // baselineFile — базовая линия аудита в каталоге данных службы. В ней
@@ -50,6 +51,7 @@ type RunnerOptions struct {
 // («Проверить сейчас»), а файловые проверки — по обновлению инвентаря. Проверки не
 // выполняются параллельно.
 type Runner struct {
+	telemetry.Meter
 	opt       RunnerOptions
 	mu        sync.RWMutex
 	report    *model.AuditReport
@@ -156,6 +158,7 @@ func (r *Runner) RunOnce() *model.AuditReport {
 	r.running.Store(true)
 	defer r.running.Store(false)
 
+	r.Start(i18n.T("tui.panel.audit"), r.opt.Interval)
 	start := time.Now()
 	base := r.base
 	opt := Options{HostRoot: r.opt.HostRoot, ProcRoot: r.opt.ProcRoot, RootUID: r.opt.RootUID, Baseline: &base}
@@ -174,6 +177,14 @@ func (r *Runner) RunOnce() *model.AuditReport {
 	r.saveBaseline()
 	rep := &model.AuditReport{Time: start, Duration: time.Since(start), Checks: checks, InventorySource: inventorySource(opt.Inventory)}
 	r.publish(rep, start)
+	incomplete := false
+	for _, c := range checks {
+		if c.Status == model.AuditUnknown {
+			incomplete = true
+			break
+		}
+	}
+	r.Finish(incomplete)
 	return rep
 }
 

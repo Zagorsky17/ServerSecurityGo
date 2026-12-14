@@ -85,6 +85,7 @@ type systemReport struct {
 }
 
 type systemItem struct {
+	Incomplete  bool       `json:"incomplete,omitempty"`
 	ReviewFirst bool       `json:"reviewFirst,omitempty"`
 	Index       int        `json:"index"`
 	ID          string     `json:"id"`

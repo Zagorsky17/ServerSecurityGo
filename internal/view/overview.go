@@ -78,3 +78,34 @@ func GroupLogins(events []model.LoginEvent) []LoginGroup {
 	sort.SliceStable(groups, func(i, j int) bool { return groups[i].Last.After(groups[j].Last) })
 	return groups
 }
+
+// События без ключа процесса группируем только по минуте, без вывода о причине.
+type TimelineGroup struct {
+	Indices   []int      `json:"indices"`
+	Confirmed bool       `json:"confirmed"`
+	Risk      model.Risk `json:"risk"`
+}
+
+func GroupTimeline(events []model.TimelineEvent) []TimelineGroup {
+	type key struct {
+		process string
+		minute  time.Time
+	}
+	index := map[key]int{}
+	var groups []TimelineGroup
+	for i, e := range events {
+		k := key{process: e.ProcessKey}
+		if k.process == "" {
+			k.minute = e.Time.UTC().Truncate(time.Minute)
+		}
+		j, ok := index[k]
+		if !ok || k == (key{}) {
+			j = len(groups)
+			index[k] = j
+			groups = append(groups, TimelineGroup{Confirmed: k.process != ""})
+		}
+		groups[j].Indices = append(groups[j].Indices, i)
+		groups[j].Risk = max(groups[j].Risk, e.Risk)
+	}
+	return groups
+}

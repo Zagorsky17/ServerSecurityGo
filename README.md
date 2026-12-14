@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 To install a specific version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v0.1.1 bash
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.0 bash
 ```
 
 What the installer does:
@@ -98,29 +98,14 @@ This is the main way to work. Connect to the server over SSH and type:
 serversecuritygo
 ```
 
-```
-╭ [1] Сводка ──────────────────────────────╮╭ PID 3202 · bash ─────────────────────────────────────╮
-│ web-01 · Ubuntu 24.04 LTS · 6.8.0-147    ││  CRITICAL   102 балл. · www-data · bash              │
-│ Скан 21:37:58 (56 мс) · каждые 30s · …   ││                                                      │
-│ CRIT 4  HIGH 1  MED 1  LOW 3             ││ Оценка риска                                         │
-╰──────────────────────────────────────────╯│   Итог CRITICAL: 102 балл(ов), признаков — 4, …      │
-╭ [2] Подозрительные (9) ──────────────────╮│ Признаки                                             │
-│CRITICAL  3202 www-data bash     /usr/bin…││   ● Ввод/вывод оболочки подключён к сетевому сокету  │
-│CRITICAL  3101 root     kworkerds /dev/sh…││       · /proc/3202/fd/0 → socket:[2002] tcp … 4444   │
-╰──────────────────────────────────────────╯│   ● Командная строка содержит конструкцию reverse …  │
-╭ [3] Процессы (47) · риск ────────────────╮│ Командная строка  (y — копировать)                   │
-╭ [4] Сеть (17) ───────────────────────────╮│   bash -i                                            │
-╭ [5] Порты (9) ───────────────────────────╮│                                                      │
-╭ [6] Результаты аудита (32) ──────────────╮│                                                      │
-╭ [7] История (25) ────────────────────────╮│ Цепочка запуска                                      │
-╭ [8] Система (2) ─────────────────────────╮│   systemd(1) → nginx(720) → nginx(721) → sh(3201) →… │
-↑↓ выбор  1-8/Tab панели  Enter подробности  / фильтр  r сканировать  y копировать  ? помощь  q выход
-```
+**Server status** opens first. Select a row and press `Enter` to inspect it. The seven sections are Overview, Processes, Network, Security, Resources, History and Scanner. The left column lists the panels in the active section. Panel numbers depend on enabled data sources. Use `Tab` to reach panels above ten. In the web dashboard, select a section and then a tab. A direct link such as `#tab=metrics` still opens that tab.
 
-On the left are ten panels: summary, suspicious processes, all processes (as a list or a tree), network connections, open ports, audit results, history, system checks, server metrics and network load. If fail2ban is installed, another panel, fail2ban, appears before history, and the panels after it are renumbered; if metrics collection is off, there are no metrics and network load panels. Panels numbered above ten are reached with `Tab`. On the right are the details of the selected item: the risk score with its explanation, indicators with facts, recommendations, the command line, the launch chain, sockets, open files and the process history. `L` switches the interface language between English and Russian.
+Brief, Standard and Detailed views keep HIGH and CRITICAL counts and coverage gaps visible. **HIGH and above** includes CRITICAL. Process filters are kept separately for suspicious and all processes during the session. A selected process retains its identity when sorting changes. The interface reports when it disappears from the snapshot.
 
 | Keys | Action |
 |---|---|
+| `[` / `]` | previous / next section |
+| `D` / `P` | cycle the view / resource profile |
 | `1`…`9`, `0` (the tenth panel), `Tab` / `Shift+Tab` | switch panel |
 | `↑` `↓` / `j` `k`, `PgUp` `PgDn`, `g` `G` | select a row; scroll in the details |
 | `Enter` / `→`, `Esc` / `←` | go to the details and back |
@@ -173,7 +158,11 @@ While no password is set, the service lets only root into the dashboard: for eve
 
 ### Diagnostic summaries
 
-Audit results initially show failures, warnings, unavailable checks and change checks. Select **All results** to inspect passes and advice. The system overview keeps incomplete checks and findings with linked history visible; other INFO findings are available through **Show all results, including INFO**. In TUI, `i` toggles all results in the audit and system panels; searching includes their details. UFW settings and reading limitations precede configuration file contents.
+The Scanner section shows Linux process CPU as a percentage of one core, resident memory (RSS), task timings, failures or incomplete runs and the last event log write. CPU needs two readings at least one second apart. Missed intervals are estimated from consecutive starts. A queued check can run later. The local session keeps its event log in memory.
+
+The timeline groups events with the same process identifier. For records without that identifier, a shared minute indicates only a time match. Expand the group to see the original events. The System panel folds routine LOW and INFO results. Use `i` or **Show all results, including LOW and INFO** to see them.
+
+Audit results initially show failures, warnings, unavailable checks and change checks. Select **All results** to inspect passes and advice. In TUI, `i` toggles all results in the audit and system panels; searching includes their details. UFW settings and reading limitations precede configuration file contents.
 
 Failed-login records are grouped by IP, log source and authentication method within fixed 15-minute UTC intervals. Counts refer to records, not unique attempts: different logs can describe the same attempt. Successful logins and records without a source, IP or timestamp remain separate. Expand a web group or select it in TUI to inspect every event; `Y` copies the selected group as a JSON array (a single event remains an object). Web group details initially show up to 400 records; **Show all** reveals the rest. No raw events or findings are removed from the API or history.
 
@@ -278,7 +267,7 @@ Brute force on a public server never stops, so the statistics are informational 
 
 ### Server metrics
 
-The **Metrics** tab (panel `10` in the terminal UI, `GET /api/metrics?range=1h|24h|30d`) answers the question "why is the server slow": because of your processes, because memory ran out, or because of the hosting provider. The section only appears when the service collects metrics (`SSG_METRICS_ENABLED=true`).
+The **Metrics** tab (`GET /api/metrics?range=1h|24h|30d`) answers the question "why is the server slow": because of your processes, because memory ran out, or because of the hosting provider. The section only appears when the service collects metrics (`SSG_METRICS_ENABLED=true`).
 
 What a separate lightweight goroutine takes every `SSG_METRICS_INTERVAL` (5 s by default) — more often than processes are scanned, otherwise a half-minute spike would be invisible:
 
@@ -286,6 +275,10 @@ What a separate lightweight goroutine takes every `SSG_METRICS_INTERVAL` (5 s by
 - **load average** 1/5/15 relative to the core count and **PSI pressure** (`/proc/pressure/*`, the share of time tasks waited for CPU, memory or disk); on kernels before 4.20 or with `psi=0` the block is simply absent;
 - **memory and swap**, **partition usage** (including inodes), **disk I/O** (MB/s and device busy time), **interface traffic** (MB/s, packets/s, drops), **uptime**;
 - everything comes from `/proc` and `statfs`: not a single external command, not a single outgoing connection. Network filesystems (NFS, CIFS, sshfs) are not measured: `statfs` on an unreachable server would hang, and the metrics goroutine with it.
+
+The **Now** column uses the latest reading for every window. A dash indicates missing or stale data. Charts preserve peaks and leave gaps between missing samples. Disk throughput in MB/s and utilization in percent have separate scales. Use the arrow keys, Home and End on a web chart to inspect individual samples.
+
+The General, VPN, Web server, Database and Docker profiles prioritize different metrics. The overview compares the current value with the median and the middle 80% of completed 15-minute averages over the previous day, once at least 24 intervals are available. Profiles leave absolute alert thresholds and trust settings unchanged.
 
 Series are kept in memory with decreasing detail: **hour** — every reading, **day** — per minute, **30 days** (`SSG_METRICS_RETENTION`) — per 15 minutes. Each point keeps an average and a maximum, so a short spike does not disappear when averaged (on the chart it shows as a pale fill above the line). Aggregates are written to `/var/lib/serversecuritygo/metrics.json` every five minutes and on shutdown, so the day and month charts survive a service restart; raw readings are never saved to disk. A corrupt file does not prevent startup: it is moved aside to `.corrupt` and the series start over.
 
@@ -295,17 +288,17 @@ Metrics **do not affect** process risk: an overloaded server is a question of VP
 
 | ID | Level | When |
 |---|---|---|
-| `steal_high` | LOW | steal above `SSG_STEAL_THRESHOLD` (10%) for more than 10 minutes: the provider oversold its resources |
+| `steal_high` | LOW | VM steal above `SSG_STEAL_THRESHOLD` (10% by default) for at least 10 minutes |
 | `disk_almost_full` | MEDIUM | a partition or its inodes are more than `SSG_DISK_FULL_THRESHOLD` (90%) full: on a full disk logs stop being written, leaving nothing to investigate a break-in with |
 | `load_high` | INFO | load average above two per core for more than 15 minutes |
-| `memory_pressure` | INFO | memory PSI above 10% or swap grew by more than 64 MB in 10 minutes |
+| `memory_pressure` | INFO | memory PSI above 10% or swap usage up by at least 64 MiB in 10 minutes, sustained for one minute |
 | `oom_recent` | LOW | the `oom_kill` counter in `/proc/vmstat` has grown: the kernel ran out of memory and killed a process |
 
-A finding appears only after the condition holds (10–15 minutes) and is cleared as soon as it is gone: a single spike is not an alarm. That is why a one-off `serversecuritygo scan` reports only `disk_almost_full` out of these: the rest need the running service that samples metrics continuously.
+Disk or inode usage above the threshold is reported immediately. High steal must persist for 10 minutes, high load for 15 minutes and memory pressure for 1 minute. A rise in the OOM kill counter stays visible for an hour. A one-off `scan` has no previous readings, so only `disk_almost_full` can appear from this group.
 
 ### Network load and signs of a DDoS
 
-The **Network load** tab (panel `11` in the terminal UI, `GET /api/netload`) answers the question "the server is not responding — is this an attack or the application?". The section appears together with metrics (`SSG_METRICS_ENABLED=true`): the same goroutine samples the kernel counters.
+The **Network load** tab (`GET /api/netload`) answers the question "the server is not responding — is this an attack or the application?". The section appears together with metrics (`SSG_METRICS_ENABLED=true`): the same goroutine samples the kernel counters.
 
 **Boundaries.** The application only observes: it does not block addresses, does not change firewall rules and creates no load. There is no load testing in it: sending a flood of requests would make it an attack tool. And most importantly — **a volumetric attack that saturates the link to the server is not visible from inside at all**: the server only sees what reached it. Such an attack is stopped by the provider or a CDN, and the application says so plainly instead of promising "protection".
 
@@ -346,7 +339,7 @@ Full mode runs background scans one at a time and slows them down under CPU, mem
 
 In the TUI, UFW opens with **Ports and rules summary**: saved state, main policies, listening and published ports with addresses/processes, and IPv4/IPv6 user-rule declarations in file order. The summary is independent of the Ports filter; the UFW filter applies to the source-file list. Enter focuses detail scrolling; `Y` copies UFW and port data as JSON. The summary shows up to 100 ports and 100 declarations with an explicit limit message. Before/after rules and manual entries without tuples remain available in the source files; a listening port alone does not prove network reachability.
 
-The **UFW** section follows fail2ban (or audit when fail2ban is absent). It shows saved incoming, outgoing and forwarding policies, IPv6, logging, application profiles, conntrack modules and the sysctl file. Open the full contents of `ufw.conf`, `/etc/default/ufw`, `before/user/after.rules` and their IPv6 counterparts, `before/after.init`, `sysctl.conf`, the file selected by `IPT_SYSCTL` and `applications.d` profiles. In the TUI, select a file and press Enter to scroll its details; `/` filters paths and contents, and `y` copies the path and `Y` copies JSON. Expand a file in the web panel. API: `GET /api/ufw`, with the same authorization as other sections.
+Open **UFW** under **Network**. It shows saved incoming, outgoing and forwarding policies, IPv6, logging, application profiles, conntrack modules and the sysctl file. Open the full contents of `ufw.conf`, `/etc/default/ufw`, `before/user/after.rules` and their IPv6 counterparts, `before/after.init`, `sysctl.conf`, the file selected by `IPT_SYSCTL` and `applications.d` profiles. In the TUI, select a file and press Enter to scroll its details; `/` filters paths and contents, and `y` copies the path and `Y` copies JSON. Expand a file in the web panel. API: `GET /api/ufw`, with the same authorization as other sections.
 
 This is on-disk configuration; changes may not have been applied. Active kernel rules and third-party Docker rules are not verified here. Reads execute no commands and are limited to 1 MiB per file, 4 MiB total and 1000 profiles; errors, exceeded limits and missing required files are explicit. Missing settings are not replaced with assumed defaults. [UFW evaluation order](https://manpages.ubuntu.com/manpages/noble/man8/ufw-framework.8.html): before → user → after, separately for IPv4 and IPv6.
 
@@ -476,9 +469,9 @@ This is a heuristic tool for initial triage, not an antivirus or an EDR.
 | GitHub Actions `ubuntu-latest` | all tests, the real `/proc` test as root, a one-off scan of the runner, shellcheck |
 | macOS | tests on a fake `/proc`, demo mode, the web dashboard in Chrome |
 
-The application has not yet been run on Debian. It relies only on standard `/proc` and systemd interfaces, but Debian testing is still pending. Automatic rollback in `update.sh` when a new version fails to start has not been reproduced separately. Manual `rollback.sh` has been verified.
+The quick terminal session and `scan --full` ran in a Debian 12 arm64 container with an isolated PID namespace. A complete Debian host installation with systemd and automatic rollback after startup failure remain unverified. Manual rollback was tested previously.
 
-Load on the test server (about 120 processes): a scan takes about 60 ms, and the service uses about 12 MB of memory.
+The VPS observations above cover earlier versions. For the current installation, open **Scanner** and compare CPU, RSS and task times under your own workload. Quick mode and full scans run different checks.
 
 ## Configuration
 
@@ -506,7 +499,7 @@ All variables are listed with detailed comments (in Russian) in [`.env.example`]
 | `SSG_METRICS_INTERVAL` | `5s` | metrics sampling period (minimum `1s`) |
 | `SSG_METRICS_RETENTION` | `720h` | how long 15-minute metric aggregates are kept |
 | `SSG_STEAL_THRESHOLD` | `10` | steal threshold, %, for the `steal_high` finding |
-| `SSG_DISK_FULL_THRESHOLD` | `90` | partition usage threshold, %, for `disk_almost_full` |
+| `SSG_DISK_FULL_THRESHOLD` | `90` | used space or inodes, % (strictly above) |
 | `SSG_NET_CONN_PER_IP` | `200` | connections from one address for `net_conn_flood_ip` |
 | `SSG_NET_SURGE_FACTOR` | `5` | how many times the usual counts as a surge |
 | `SSG_NET_TRUSTED_NETS` | — | trusted networks (CDN, proxy): never counted as flood sources |
@@ -572,7 +565,7 @@ Update and rollback restart and health-check the service only if it was active b
 
 ```bash
 /opt/serversecuritygo/scripts/update.sh            # to the latest release
-/opt/serversecuritygo/scripts/update.sh v0.2.0     # to a specific version
+/opt/serversecuritygo/scripts/update.sh v1.2.0     # to a specific version
 /opt/serversecuritygo/scripts/rollback.sh          # return to the version before the last update
 /opt/serversecuritygo/scripts/logs.sh              # journal (last 100 lines, then follow)
 /opt/serversecuritygo/scripts/logs.sh -p warning --since today
@@ -734,7 +727,7 @@ allowlist.example.json    allowlist example
 .github/workflows/        CI and releases
 ```
 
-API (JSON, for automation; text fields are described in [Language](#language)): `GET /api/status`, `/api/processes`, `/api/process/{key}`, `/api/tree`, `/api/connections`, `/api/exposure`, `/api/audit`, `/api/fail2ban`, `/api/metrics?range=1h|24h|30d`, `/api/netload`, `/api/events?limit=N`, `/api/system`, `POST /api/rescan` and `POST /api/audit/run` (with the `X-CSRF-Token` header from `/api/status`), `GET /healthz`.
+API (JSON, for automation; text fields are described in [Language](#language)): `GET /api/status`, `/api/processes`, `/api/process/{key}`, `/api/tree`, `/api/connections`, `/api/exposure`, `/api/audit`, `/api/fail2ban`, `/api/metrics?range=1h|24h|30d`, `/api/netload`, `/api/events?limit=N`, `/api/system`, `/api/ufw`, `/api/logins`, `/api/timeline`, `/api/changes`, `/api/learning`, `POST /api/rescan` and `POST /api/audit/run` (with the `X-CSRF-Token` header from `/api/status`), `GET /healthz`.
 
 ## Security
 
@@ -808,7 +801,7 @@ serversecuritygo baseline accept --ports
 
 Snapshots live in `SSG_DATA_DIR/baselines` (directory 700, files 600); named snapshots never overwrite existing files. Saving or comparing to `now` waits for the bounded filesystem inventory. Sections cover local users/groups, public listeners and their executable owners, saved systemd units/services, SUID/SGID, capabilities, default authorized-key fingerprints, loaded module names, selected critical executable hashes and audit statuses. Password hashes, key material, comments and unit contents are not stored. A matching `machine-id` is required; only complete sections with identical scope are compared. Unavailable sections cannot generate removal claims. These are observations taken over time, not an atomic or independently trusted host image.
 
-Installation saves `installation`; an upgraded service creates it at its first available inventory if absent. The service adds weekly snapshots, retaining 12, without deleting manually named snapshots. `/api/changes` and the **Changes** web/TUI panel show installation and seven-day comparisons, refreshed hourly using the latest filesystem inventory (normally up to six hours old). The seven-day view selects the latest available snapshot before its cutoff and shows the actual comparison dates; before sufficient history exists it reports missing data.
+The service creates `installation` on the first available inventory if the snapshot is missing. The installer only prints the command for manual capture. The service adds weekly snapshots, retaining 12, without deleting manually named snapshots. `/api/changes` and the **Changes** web/TUI panel show installation and seven-day comparisons, refreshed hourly using the latest filesystem inventory (normally up to six hours old). The seven-day view selects the latest available snapshot before its cutoff and shows the actual comparison dates; before sufficient history exists it reports missing data.
 
 A complete initial public-port section establishes expected protocol/address/port/executable tuples. A new tuple produces a HIGH `new_public_listener` and a `listen` event. `baseline accept --ports` replaces only that expectation after operator review; it requires complete socket tables and known executable owners and takes effect in the service within a minute. Unknown owners, including Docker publications without a visible executable, prevent acceptance. It does not change firewall rules or suppress other findings.
 
@@ -851,11 +844,13 @@ SARIF 2.1.0 is a local export for `scan`, `audit` and `triage`, with rule IDs, l
 
 ### Grouped filesystem findings
 
-The System section groups repeated `fs_unowned` findings by directory and UID/GID. This finding means that a UID or GID was not found in the local `/etc/passwd` and `/etc/group` files; it does not describe package ownership or prove compromise. Group directories use at most the first three components of the parent path: `/usr/local/include/node/a.h`, for example, belongs to `/usr/local/include`. Different risk levels and suppression states remain separate. Single findings, unrecognized evidence formats and other finding types stay as individual rows.
+The System section groups repeated `fs_unowned` findings by directory and UID/GID. This finding means that a UID or GID was not found in the local `/etc/passwd` and `/etc/group` files; it does not describe package ownership or prove compromise. Group directories use at most the first three components of the parent path: `/usr/local/include/node/a.h`, for example, belongs to `/usr/local/include`. Different risk levels and suppression states remain separate.
+
+Repeated MEDIUM and LOW findings with the same rule, risk, suppression and review priority can also share a row. HIGH, CRITICAL and incomplete findings remain separate. Rule groups carry `rule`. Use `indices` to retrieve the original records.
 
 In the web panel, select a group title to open its original findings; the button above the table returns to groups. In the TUI, Enter opens the file list, then Enter opens a selected file's details; Left or Esc from the file list returns to groups. `/` searches every original path, finding ID, risk level and evidence, including UID/GID. `y` copies the group directory or selected file path; `Y` copies the group's findings or an individual finding as JSON, subject to the terminal's clipboard capacity. Data refreshes preserve the selected group while it exists.
 
-Grouping only changes presentation: original findings, history, risk ratings and CLI reports remain intact. `GET /api/system` still returns the complete `findings` array; the additional `groups` array contains `key` (opaque identifier), `directory`, `owner` and `indices`, which are zero-based indices into `findings` in that same response. The TUI also builds groups when connected to older services; the web panel falls back to the ordinary list when `groups` is absent.
+Grouping only changes presentation: original findings, history, risk ratings and CLI reports remain intact. `GET /api/system` still returns the complete `findings` array; the additional `groups` array contains `key` (opaque identifier), `rule` (when grouped by rule), `directory`, `owner` and `indices`, which are zero-based indices into `findings` in that same response. The TUI also builds groups when connected to older services; the web panel falls back to the ordinary list when `groups` is absent.
 
 ### Refreshing large reports
 

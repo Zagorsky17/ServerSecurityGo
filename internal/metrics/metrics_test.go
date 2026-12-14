@@ -519,3 +519,41 @@ func TestMissingAndStaleSamples(t *testing.T) {
 		t.Fatal("corrupt stat refreshed sample")
 	}
 }
+
+func TestRawMeasurementTypicalRangeAndThreshold(t *testing.T) {
+	now := time.Now()
+	c := New(Options{DiskFullThreshold: 75})
+	s := &Sample{Time: now, CPU: CPU{Busy: 87}, Parts: []Partition{{Point: "/", Percent: 75, InodePct: 75}}}
+	c.last, c.current = s, s.values()
+	ms := newMetricSeries(96)
+	c.series[KeyCPU] = ms
+	if _, ok := ms.typical(now, 87); ok {
+		t.Fatal("empty history")
+	}
+	for i := 100; i > 0; i-- {
+		ms.min15.push(Point{T: now.Truncate(stepMin15).Add(-time.Duration(i) * stepMin15), Avg: 12, Max: 48})
+	}
+	ms.min1.push(Point{T: now.Add(-time.Minute), Avg: 12, Max: 34})
+	for _, rng := range []string{RangeDay, RangeMonth} {
+		v := c.View(rng)
+		if v.Current[KeyCPU] != 87 || v.Series[KeyCPU][0].Avg != 12 || v.DiskFullThreshold != 75 {
+			t.Fatal(rng)
+		}
+		v.Current[KeyCPU] = 0
+	}
+	b := c.Brief()
+	if b.DiskOver || b.Typical[KeyCPU] != (Typical{87, 12, 12, 12}) {
+		t.Fatal(b)
+	}
+	s.Parts[0].InodePct = 75.1
+	if !c.Brief().DiskOver {
+		t.Fatal("inode threshold")
+	}
+	s.Parts[0].InodePct, s.Parts[0].Percent = 75, 75.1
+	if !c.Brief().DiskOver {
+		t.Fatal("space threshold")
+	}
+	if _, ok := ms.typical(now.Add(48*time.Hour), 87); ok {
+		t.Fatal("old history")
+	}
+}

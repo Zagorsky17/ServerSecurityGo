@@ -144,7 +144,7 @@ test('conditional API keeps parsed reports in memory and invalidates on failure 
 
 test('unchanged reports skip table rendering while status still renders', () => {
   let headers=0,tables=0;
-  const ctx=vm.createContext({state:{tab:'system',system:{}},I18N:{lang:'en'},renderSummary:()=>headers++,renderSystem:()=>tables++});
+  const ctx=vm.createContext({markFilters(){},state:{tab:'system',system:{}},I18N:{lang:'en'},renderSummary:()=>headers++,renderSystem:()=>tables++});
   vm.runInContext('let renderedReport=null;'+functions(['renderAll']),ctx);
   ctx.renderAll(true);ctx.state.status={stale:true};ctx.renderAll(true);
   assert.equal(headers,2);assert.equal(tables,1);
@@ -227,13 +227,14 @@ test('system details toggle and old API keep raw findings accessible', () => {
 
 test('hidden page, open dialog and manual refresh suppress polling', () => {
   let calls = 0, dialog = false;
-  const ctx = vm.createContext({ timer:null, document:{hidden:true}, clearInterval(){}, setInterval:()=>1,
+  const ctx = vm.createContext({ timer:null, loading:false, document:{hidden:true}, clearInterval(){}, setInterval:()=>1,
     $:()=>({classList:{contains:()=>!dialog}}), refresh:()=>calls++ });
   vm.runInContext(functions(['autoRefresh','setRefresh']),ctx);
   ctx.setRefresh(5);
   ctx.autoRefresh();
   assert.equal(calls,0);
   ctx.document.hidden=false;
+  ctx.loading=true;ctx.autoRefresh();assert.equal(calls,0);ctx.loading=false;
   ctx.autoRefresh();
   assert.equal(calls,1);
   dialog=true;
@@ -249,4 +250,49 @@ test('unknown and stale metrics differ from a measured zero', () => {
   assert.equal(ctx.currentMetric({missing:['mem']},'mem',0),'—');
   assert.equal(ctx.currentMetric({stale:true},'cpu',5),'—');
   assert.equal(ctx.currentMetric({},'mem',0),'0');
+});
+
+test('manual tab changes during a request finish on the last tab', async () => {
+  let release;
+  const waiting = new Promise(resolve=>{release=resolve});
+  const rendered=[], loaded=[];
+  const ctx=vm.createContext({state:{tab:'system'}, api:async()=>({ready:true}),renderSummary(){},
+    loadTabData:async()=>{loaded.push(ctx.state.tab); await waiting;},renderAll:()=>rendered.push(ctx.state.tab)});
+  vm.runInContext('let loading=false;'+functions(['refresh']),ctx);
+  const first=ctx.refresh();
+  await new Promise(resolve=>setImmediate(resolve));
+  ctx.state.tab='ports';await ctx.refresh();
+  ctx.state.tab='audit';await ctx.refresh();
+  release();await first;
+  assert.deepEqual(loaded,['system','audit']);assert.deepEqual(rendered,['audit']);
+});
+
+test('one interactive layer preserves early peaks, gaps and keyboard access', () => {
+ const el=(tag,attrs={})=>({tag,attrs,children:[],events:{},append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},
+   addEventListener(k,f){this.events[k]=f},setAttribute(k,v){this.attrs[k]=v},getBoundingClientRect:()=>({left:0,top:50,width:160}),
+   classList:{remove(){}},style:{}});
+ const box=el('div'),tip=el('div');box.clientWidth=160;
+ const ctx=vm.createContext({state:{metrics:{stepSec:1,intervalSec:1}},$:id=>id==='chart-tip'?tip:box,
+   svg:el,h:el,fmtMetric:String,tr:String,label:()=>'',pointLabel:String,METRIC_NAMES:{},window:{innerWidth:640},hideTip(){}});
+ vm.runInContext(functions(['lineChart']),ctx);
+ const points=Array.from({length:2880},(_,i)=>({t:new Date((i+(i>700?500:0))*1000).toISOString(),avg:12,max:i===10?100:12}));
+ ctx.lineChart('chart',[{key:'cpu',points}],'CPU');
+ const nodes=box.children[0].children;
+ const hits=nodes.filter(n=>n.tag==='rect');
+ assert.equal(hits.length,1);
+ assert.ok(nodes[0].attrs.d.includes('V2.0'));
+ assert.equal(nodes[1].attrs.d.split('M').length,3);
+ const hit=hits[0];
+ for(const key of ['Home','ArrowRight'])hit.events.keydown({type:'keydown',key,preventDefault(){}});
+ assert.equal(hit.attrs['aria-valuenow'],1);
+ hit.events.pointermove({type:'pointermove',clientX:159});
+ assert.equal(hit.attrs['aria-valuenow'],2879);
+});
+
+test('audit separates unavailable, in progress, unknown and not applicable', () => {
+ const ctx=vm.createContext({tr:(...args)=>args.join('|')});
+ vm.runInContext(functions(['auditBadge']),ctx);
+ assert.equal(ctx.auditBadge({enabled:false}),'web.audit.disabled');
+ assert.equal(ctx.auditBadge({enabled:true,running:true}),'web.audit.running');
+ assert.equal(ctx.auditBadge({enabled:true,ready:true,fail:0,warn:0,unknown:3,na:2}),'tui.dashboard.audit|0|3|2');
 });

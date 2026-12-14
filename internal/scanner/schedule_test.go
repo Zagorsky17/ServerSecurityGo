@@ -34,8 +34,8 @@ func TestPressureSchedulingAndCancellation(t *testing.T) {
 	defer cancel()
 	var ran string
 	s.runTasks(ctx, []task{
-		{name: i18n.L("slow"), period: time.Minute, run: func(context.Context) { ran += "B"; cancel() }},
-		{name: i18n.L("urgent"), period: time.Minute, urgent: true, run: func(ctx context.Context) {
+		{name: i18n.L("slow"), period: time.Minute, run: func(context.Context) bool { ran += "B"; cancel(); return false }},
+		{name: i18n.L("urgent"), period: time.Minute, urgent: true, run: func(ctx context.Context) bool {
 			ran += "A"
 			snap := s.Snapshot()
 			if snap != s.Snapshot() || len(snap.Warnings) != 1 || len(s.snap.Warnings) != 0 {
@@ -46,8 +46,12 @@ func TestPressureSchedulingAndCancellation(t *testing.T) {
 			if pace.Pause(child, time.Hour) != context.Canceled {
 				t.Fatal("pause did not stop")
 			}
+			return true
 		}},
 	})
+	if tasks := s.Diagnostics(nil).Tasks; len(tasks) != 2 || tasks[1].Errors != 1 || !tasks[1].Pressure {
+		t.Fatal(tasks)
+	}
 	if ran != "AB" || len(s.Snapshot().Warnings) != 0 {
 		t.Fatal(ran)
 	}

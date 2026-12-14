@@ -126,8 +126,13 @@ async function copyText(text) {
 const state = {
   csrf: '', status: null, processes: [], sockets: [], events: [], system: null, tree: null, exposure: null, audit: null, fail2ban: null, ufw: null,
   metrics: null, mrange: '1h', netload: null,
-  refreshError: '', tab: 'suspicious', sort: {}, showAll: {}, collapsed: new Set(), treeExpandedAll: false,
+  refreshError: '', tab: 'overview', mode: 1, profile: 0, filters: {}, selected: '', sort: {}, showAll: {}, collapsed: new Set(), treeExpandedAll: false,
 };
+
+const sections = [
+  ['overview'], ['suspicious','all','tree'], ['net','ports','netload','ufw'],
+  ['system','audit','logins','fail2ban','learning'], ['metrics'], ['history','changes','timeline'], ['scanner'],
+];
 
 const reportCache = new Map();
 const cachedPaths = new Set(['/api/system?summary=1', '/api/audit', '/api/ufw', '/api/changes']);
@@ -167,6 +172,8 @@ const PAGE = 400; // строк до кнопки «показать все»
  */
 function renderTable(id, cols, rows, onClick, emptyText) {
   const table = $(id);
+  const process = id === 't-all' || id === 't-suspicious';
+  const restore = process && table.contains(document.activeElement);
   const sort = state.sort[id] || { col: -1, dir: 1 };
   if (sort.col >= 0 && cols[sort.col]) {
     const v = cols[sort.col].v;
@@ -186,9 +193,18 @@ function renderTable(id, cols, rows, onClick, emptyText) {
   const limit = state.showAll[id] ? rows.length : PAGE;
   const body = h('tbody');
   for (const row of rows.slice(0, limit)) {
-    body.append(h('tr', { onclick: onClick ? () => onClick(row) : null }, cols.map((c) => h('td', { class: c.c || '' }, c.r(row)))));
+    const select = () => {
+      if (process) { state.selected = row.key; $('process-exit').textContent = ''; }
+      onClick(row);
+    };
+    body.append(h('tr', { onclick: onClick ? select : null, tabindex: process ? 0 : null,
+      class: process && state.selected === row.key ? 'selected' : '',
+      onkeydown: process ? e => { if (e.key === 'Enter') select(); } : null,
+      onfocus: process ? () => { state.selected = row.key; } : null,
+    }, cols.map((c) => h('td', { class: c.c || '' }, c.r(row)))));
   }
   table.replaceChildren(h('thead', null, head), body);
+  if (restore) body.querySelector('.selected')?.focus({preventScroll:true});
   const wrap = table.parentElement;
   wrap.querySelectorAll('.empty,.more').forEach((e) => e.remove());
   if (rows.length === 0) wrap.append(h('div', { class: 'empty' }, emptyText || tr('web.no_data')));
@@ -353,7 +369,7 @@ function renderAudit() {
     const next = new Date(new Date(a.time).getTime() + a.interval * 1000).toISOString();
     $('audit-when').textContent = tr('web.audit.when', fmtTime(a.time), a.durationMs, fmtTime(next));
     const s = a.summary;
-    $('audit-score').textContent = tr('web.audit.score', a.passed, a.total, s.fail, s.warn, s.info, s.na + s.unknown);
+    $('audit-score').textContent = tr('web.audit.score', a.passed, a.total, s.fail, s.warn, s.info, s.na, s.unknown);
   }
   if (a.enabled && a.ready && a.inventorySource) {
     const src = a.inventorySource;
@@ -603,49 +619,91 @@ function lineChart(boxId, series, title) {
     box.replaceChildren(h('p', { class: 'muted' }, tr('web.metrics.empty')));
     return;
   }
-  const n = Math.max(...sets.map((s) => s.points.length));
-  const maxV = Math.max(1e-9, ...sets.flatMap((s) => s.points.map((p) => p.max)));
-  const x = (i) => (n === 1 ? w / 2 : (i * w) / (n - 1));
-  const y = (v) => ht - pad - (Math.max(v, 0) / maxV) * (ht - 2 * pad);
-  const root = svg('svg', { viewBox: `0 0 ${w} ${ht}`, width: w, height: ht });
-  root.setAttribute('aria-label', `${title}: ${fmtMetric(maxV)}`);
-  sets.forEach((s, si) => {
-    const pts = s.points;
-    const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.avg).toFixed(1)}`).join('');
-    const area = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.max).toFixed(1)}`).join('')
-      + `L${x(pts.length - 1).toFixed(1)},${ht}L${x(0).toFixed(1)},${ht}Z`;
-    root.append(svg('path', { class: 'area s' + (si + 1), d: area }));
-    root.append(svg('path', { class: 'line s' + (si + 1), d: line }));
-  });
-  // Зона наведения на каждую точку: подсказка показывает все ряды.
-  const step = n > 1 ? w / (n - 1) : w;
-  for (let i = 0; i < n; i++) {
-    const hit = svg('rect', { class: 'hit', x: Math.max(0, x(i) - step / 2), y: 0, width: step, height: ht, tabindex: 0 });
-    const show = (e) => {
-      const first = sets.find((s) => s.points[i]);
-      if (!first) return;
-      const tip = $('chart-tip');
-      tip.replaceChildren(h('div', { class: 'muted' }, pointLabel(first.points[i].t, state.mrange)),
-        ...sets.filter((s) => s.points[i]).map((s) => h('div', null, h('b', null, fmtMetric(s.points[i].avg)),
-          ' ', label(METRIC_NAMES, s.key))));
-      tip.classList.remove('hidden');
-      let cx = e.clientX, cy = e.clientY;
-      if (cx === undefined) { const r = e.target.getBoundingClientRect(); cx = r.right; cy = r.top; }
-      tip.style.left = Math.min(cx + 12, window.innerWidth - tip.offsetWidth - 8) + 'px';
-      tip.style.top = Math.max(cy - tip.offsetHeight - 8, 8) + 'px';
-    };
-    hit.addEventListener('pointermove', show);
-    hit.addEventListener('focus', show);
-    hit.addEventListener('pointerleave', hideTip);
-    hit.addEventListener('blur', hideTip);
-    root.append(hit);
+  const times = new Set();
+  let maxV = 1e-9;
+  for (const s of sets) {
+    s.byTime = new Map();
+    for (const p of s.points) {
+      const t = Date.parse(p.t);
+      times.add(t);
+      s.byTime.set(t, p);
+      maxV = Math.max(maxV, p.max);
+    }
   }
+  const ts = [...times].sort((a,b) => a-b), last = ts.length - 1;
+  const span = ts[last] - ts[0];
+  const x = t => span ? (t-ts[0]) * (w-2) / span + 1 : w/2;
+  const y = v => (ht - pad - (Math.max(v,0) / maxV) * (ht - 2*pad)).toFixed(1);
+  const root = svg('svg', { viewBox: `0 0 `+w+' '+ht, width:w, height:ht, preserveAspectRatio:'none' });
+  const step = Math.max(state.metrics.stepSec, state.metrics.intervalSec) * 1000;
+  sets.forEach((s, si) => {
+    let line = '', area = '', prev, bucket;
+    // Ограничиваем число сегментов шириной графика. Подсказка работает по исходным замерам.
+    function emit() {
+      if (!bucket) return;
+      const {px, sum, n, peak, start} = bucket;
+      line += (start ? 'M' : 'L') + px + ',' + y(sum/n) + 'h0.1';
+      area += 'M' + (px-0.5) + ',' + ht + 'V' + y(peak) + 'h1V' + ht + 'Z';
+    }
+    for (const [t,p] of s.byTime) {
+      const px = Math.round(x(t)), start = prev === undefined || t - prev > 1.5 * step;
+      if (start || px !== bucket.px) {
+        emit();
+        bucket = {px, sum:0, n:0, peak:0, start};
+      }
+      bucket.sum += p.avg;
+      bucket.n++;
+      bucket.peak = Math.max(bucket.peak,p.max);
+      prev = t;
+    }
+    emit();
+    root.append(svg('path', {class:'area s'+(si+1), d:area}), svg('path', {class:'line s'+(si+1), d:line}));
+  });
+  const hit = svg('rect', {class:'hit', width:w, height:ht, tabindex:0, role:'slider',
+    'aria-label':title, 'aria-valuemin':0, 'aria-valuemax':last, 'aria-valuenow':last});
+  let index = last;
+  const show = e => {
+    const rect = hit.getBoundingClientRect();
+    if (e.type === 'pointermove') {
+      const px = (e.clientX-rect.left)*w/rect.width;
+      let lo = 0, hi = last;
+      while (lo < hi) {
+        const mid = (lo+hi)>>1;
+        if (x(ts[mid]) < px) lo=mid+1; else hi=mid;
+      }
+      index = lo && px-x(ts[lo-1]) < x(ts[lo])-px ? lo-1 : lo;
+      if (span && Math.abs(px-x(ts[index])) > Math.max(2,step*w/span)) return hideTip();
+    } else if (e.type === 'keydown') {
+      if (e.key === 'Escape') return hideTip();
+      const next = {Home:0, End:last, ArrowRight:index+1, ArrowLeft:index-1, ArrowDown:index-1, ArrowUp:index+1}[e.key];
+      if (!Number.isInteger(next)) return;
+      e.preventDefault();
+      index = Math.max(0, Math.min(last,next));
+    }
+    const t = ts[index], tip = $('chart-tip');
+    const parts = [pointLabel(t,state.mrange)];
+    for (const s of sets) {
+      const p = s.byTime.get(t);
+      if (p) parts.push(label(METRIC_NAMES,s.key)+' '+fmtMetric(p.avg)+' · '+tr('web.metrics.max')+' '+fmtMetric(p.max));
+    }
+    hit.setAttribute('aria-valuenow',index);
+    hit.setAttribute('aria-valuetext',parts.join(', '));
+    tip.replaceChildren(...parts.map(v=>h('div',null,v)));
+    tip.classList.remove('hidden');
+    const left = rect.left + x(t)*rect.width/w;
+    tip.style.left = Math.max(8,Math.min(left+12,window.innerWidth-tip.offsetWidth-8))+'px';
+    tip.style.top = Math.max((e.clientY ?? rect.top)-tip.offsetHeight-8,8)+'px';
+  };
+  for (const type of ['pointermove','focus','keydown']) hit.addEventListener(type,show);
+  hit.addEventListener('pointerleave',hideTip);
+  hit.addEventListener('blur',hideTip);
+  root.append(hit);
   root.append(svg('line', { class: 'base', x1: 0, y1: ht - 0.5, x2: w, y2: ht - 0.5 }));
   box.replaceChildren(root);
 }
 
 function currentMetric(sample, key, value) {
-  return !sample || sample.stale || sample.missing?.includes(key) ? '—' : fmtMetric(value);
+  return !Number.isFinite(value) || !sample || sample.stale || sample.missing?.includes(key) ? '—' : fmtMetric(value);
 }
 
 function renderMetrics() {
@@ -668,7 +726,8 @@ function renderMetrics() {
   lineChart('m-chart-cpu', [ser('cpu'), ser('steal'), ser('cpu_iowait')], tr('web.metrics.chart_cpu'));
   lineChart('m-chart-load', [ser('load1')], tr('web.metrics.chart_load'));
   lineChart('m-chart-mem', [ser('mem'), ser('swap')], tr('web.metrics.chart_mem'));
-  lineChart('m-chart-disk', [ser('disk_read'), ser('disk_write'), ser('disk_busy')], tr('web.metrics.chart_disk'));
+  lineChart('m-chart-disk', [ser('disk_read'), ser('disk_write')], tr('web.metrics.chart_disk'));
+  lineChart('m-chart-busy', [ser('disk_busy')], tr('tui.m.disk_busy'));
   lineChart('m-chart-net', [ser('net_rx'), ser('net_tx')], tr('web.metrics.chart_net'));
   if (m.psi) lineChart('m-chart-psi', [ser('psi_cpu'), ser('psi_mem'), ser('psi_io')], tr('web.metrics.chart_psi'));
 
@@ -678,7 +737,7 @@ function renderMetrics() {
     const sum = pts.reduce((a, p) => a + p.avg, 0);
     return {
       key: k, name: label(METRIC_NAMES, k), points: pts.length,
-      now: pts.length ? pts[pts.length - 1].avg : 0,
+      now: m.current?.[k],
       avg: pts.length ? sum / pts.length : 0,
       max: pts.reduce((a, p) => Math.max(a, p.max), 0),
     };
@@ -686,16 +745,17 @@ function renderMetrics() {
   renderTable('t-metrics', [
     { t: tr('web.col.check'), v: (r) => r.name, r: (r) => r.name },
     { t: tr('web.metrics.now'), v: (r) => r.now, r: (r) => currentMetric(m.stale ? null : now, r.key, r.now), c: 'num', desc: true },
-    { t: tr('web.metrics.avg'), v: (r) => r.avg, r: (r) => fmtMetric(r.avg), c: 'num', desc: true },
-    { t: tr('web.metrics.max'), v: (r) => r.max, r: (r) => fmtMetric(r.max), c: 'num', desc: true },
+    { t: tr('web.metrics.avg'), v: (r) => r.avg, r: (r) => r.points ? fmtMetric(r.avg) : '—', c: 'num', desc: true },
+    { t: tr('web.metrics.max'), v: (r) => r.max, r: (r) => r.points ? fmtMetric(r.max) : '—', c: 'num', desc: true },
   ], rows, null, tr('web.metrics.empty'));
 
+  const diskPct = v => h('span', {class: m.diskFullThreshold > 0 && v > m.diskFullThreshold ? 'st st-fail' : ''}, fmtMetric(v) + ' %');
   renderTable('t-m-parts', [
     { t: tr('web.col.point'), v: (p) => p.point, r: (p) => p.point, c: 'path' },
     { t: tr('web.col.device'), v: (p) => p.device, r: (p) => p.device, c: 'path' },
-    { t: tr('web.col.used'), v: (p) => p.percent, r: (p) => h('span', { class: p.percent >= 90 ? 'st st-fail' : '' }, fmtMetric(p.percent) + ' %'), c: 'num', desc: true },
+    { t: tr('web.col.used'), v: (p) => p.percent, r: (p) => diskPct(p.percent), c: 'num', desc: true },
     { t: tr('web.col.free'), v: (p) => p.free, r: (p) => fmtBytes(p.free), c: 'num' },
-    { t: tr('web.col.inodes'), v: (p) => p.inodePct, r: (p) => fmtMetric(p.inodePct) + ' %', c: 'num' },
+    { t: tr('web.col.inodes'), v: (p) => p.inodePct, r: (p) => diskPct(p.inodePct), c: 'num' },
   ], (now && now.parts) || [], null, tr('web.metrics.empty'));
 
   renderTable('t-m-cores', [
@@ -823,7 +883,7 @@ function systemRows(s, groupKey) {
   return findings.flatMap((f, i) => {
     if (hidden.has(i)) return [];
     const g = heads.get(i);
-    return [g ? { ...f, group: g, title: tr('web.system.group', g.indices.length), path: g.directory, modTime: '' } : f];
+    return [g ? { ...f, group: g, title: tr(g.rule ? 'tui.dashboard.repeat' : 'web.system.group', g.indices.length), path: g.rule || g.directory, modTime: '' } : f];
   });
 }
 
@@ -856,11 +916,14 @@ function renderSystem() {
       state.showAll['t-system'] = false;
       renderSystem();
     } }, tr('web.system.back')),
-    h('p', null, selected.directory, ' · ', selected.owner, ' · ', tr('web.system.group', selected.indices.length)),
+    h('p', null, selected.rule || [selected.directory,selected.owner].join(' · '), ' · ', tr(selected.rule ? 'tui.dashboard.repeat' : 'web.system.group', selected.indices.length)),
   ] : []));
   const overview = s.overview;
   $('sys-overview').textContent = overview ? tr('web.overview.system', overview.attention, overview.incomplete, overview.details.length) : '';
   const hidden = new Set((overview?.details || []).map(i => s.findings[i]));
+  if (state.mode !== undefined && state.mode < 2 && !selected) {
+    for (const f of s.findings || []) if (f.risk === 'LOW' && !f.reviewFirst && !f.incomplete) hidden.add(f);
+  }
   const rows = systemRows(s, state.systemGroup).filter(f => $('sys-all').checked || (f.group ? f.group.indices.some(i => !hidden.has(s.findings[i])) : !hidden.has(f)));
   renderTable('t-system', [
     { t: tr('web.col.risk'), v: (f) => riskNum(f.risk), r: (f) => riskBadge(f.risk), desc: true },
@@ -1084,9 +1147,66 @@ function eventsSection(events) {
 // Сводка, загрузка данных, обновление
 // ---------------------------------------------------------------------
 
+function auditBadge(a) {
+  if (!a?.enabled) return tr('web.audit.disabled');
+  if (!a.ready || a.running) return tr('web.audit.running');
+  return tr('tui.dashboard.audit', a.fail+a.warn, a.unknown, a.na);
+}
+
+function showRisk(risk) {
+  showTab(risk ? 'suspicious' : 'all');
+  $('f-risk').value = risk;
+  markFilters();
+  renderedReport = null;
+  refresh();
+}
+
+function dashboard(s) {
+  const jump = (tab, text, warn) => h('button', {class:'card' + (warn ? ' problem' : ''), onclick:()=>switchTab(tab)},
+    h('span',null,text), h('span',{'aria-hidden':'true'},'→'));
+  const alerts = (s.dashboard || []).filter(r=>r.alert && ['suspicious','system','scanner'].includes(r.tab));
+  $('attention').replaceChildren(...(state.tab === 'overview' ? [] : alerts.map(r=>jump(r.tab, tx(r.text), true))));
+  $('attention').classList.toggle('hidden', state.tab === 'overview' || !alerts.length);
+  $('profile-label').classList.toggle('hidden', state.tab !== 'overview' || !s.profiles?.length);
+  if (state.tab === 'overview') {
+    const rows = (s.dashboard || []).filter(r=>r.level<=state.mode || r.alert);
+    $('dashboard').replaceChildren(...rows.map(r=>jump(r.tab,tx(r.text),r.alert)));
+    const profiles = s.profiles || [];
+    const select = $('profile');
+    if (select.options.length !== profiles.length || select.lang !== I18N.lang) {
+      select.replaceChildren(...profiles.map((p,i)=>h('option',{value:i},tx(p.name))));
+      select.lang = I18N.lang;
+      select.value = String(state.profile);
+    }
+    const p = profiles[state.profile];
+    $('typical').replaceChildren(...(!p ? [] : p.rows?.length
+      ? [h('p',{class:'muted'},tr('tui.dashboard.range')), ...p.rows.map(r=>jump('metrics',tx(r)))]
+      : [h('p',{class:'muted'},tr('tui.dashboard.learning'))]));
+    $('summary').classList.toggle('hidden',state.mode!==2 && rows.length>0);
+  }
+  if (state.tab !== 'scanner') return;
+  const d = s.diagnostics, j = s.journal;
+  $('scanner-info').replaceChildren(
+    h('p',null,tr('tui.dashboard.self',Number.isFinite(d?.cpu)?fmtMetric(d.cpu):'—',d?.rss?fmtBytes(d.rss):'—')),
+    h('p',null,j?.enabled ? tr('journal.last')+' · '+fmtTime(j.lastWrite)+' · '+tr('tui.dashboard.log',j.pendingBytes,j.invalid,j.lost) : tr('tui.dashboard.memory')));
+  $('task-info').replaceChildren(...(d?.tasks || []).map(t=>h('div',{class:'card'+(t.failed?' problem':'')},
+    h('b',null,tx(t.name),' · ',fmtTime(t.started)),
+    t.running && h('p',null,tr('tui.dashboard.running')),
+    t.pressure && h('p',null,tr('warn.task_pressure',tx(t.name))),
+    t.runs>0 && h('p',null,tr('tui.dashboard.times',fmtMetric(t.lastMs),fmtMetric(t.averageMs),fmtMetric(t.maxMs))),
+    h('p',null,tr('tui.dashboard.period',t.interval?fmtMetric(t.interval):'—',fmtMetric(t.period))),
+    h('p',null,tr('tui.dashboard.runs',t.runs,t.missed,t.errors)))));
+  $('source-info').replaceChildren(...(s.sources||[]).map(x=>h('p',{class:x.stale||x.incomplete?'problem':''},tx(x.name),' · ',fmtTime(x.time))));
+}
+
 function renderSummary() {
   const s = state.status;
   if (!s || !s.ready) return;
+  const {diagnostics,...summary} = s;
+  const signature = JSON.stringify([summary,state.tab==='scanner' && diagnostics,state.tab,state.mode,state.profile,I18N.lang,state.refreshError]);
+  if (state.summarySignature === signature) return;
+  dashboard(s);
+  state.summarySignature = signature;
   const host = s.host;
   $('hostline').textContent = tr('web.hostline', host.hostname, host.os || 'Linux', host.kernel || '?') + (s.demo ? ' · ' + tr('web.demo') : '');
   $('scaninfo').textContent = tr('web.scaninfo', fmtTime(s.time), s.durationMs, s.interval);
@@ -1095,44 +1215,47 @@ function renderSummary() {
   const by = s.stats.byRisk;
   const badge = (n, r) => { const b = riskBadge(r); b.textContent = n; return b; };
   $('summary').replaceChildren(
-    h('div', { class: 'stat', onclick: () => { $('f-risk').value = ''; switchTab('all'); renderAll(); } }, h('div', { class: 'num' }, s.stats.total), h('div', { class: 'lbl' }, tr('web.stat.processes'))),
-    ...['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((r) => h('div', { class: 'stat', onclick: () => { $('f-risk').value = r; switchTab('suspicious'); renderAll(); } },
-      h('div', { class: 'num' }, badge(by[r] || 0, r)), h('div', { class: 'lbl' }, r))),
-    h('div', { class: 'stat', onclick: () => switchTab('net') }, h('div', { class: 'num' }, s.stats.sockets), h('div', { class: 'lbl' }, tr('web.stat.sockets'))),
-    h('div', { class: 'stat', onclick: () => switchTab('ports') }, h('div', { class: 'num' }, s.stats.publicPorts || 0,
+    h('button', { class: 'stat', onclick: () => showRisk('') }, h('div', { class: 'num' }, s.stats.total), h('div', { class: 'lbl' }, tr('web.stat.processes'))),
+    ...['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((r) => h('button', { class: 'stat', onclick: () => showRisk(r) },
+      h('div', { class: 'num' }, badge(['CRITICAL','HIGH','MEDIUM','LOW'].filter(k=>riskNum(k)>=riskNum(r)).reduce((n,k)=>n+(by[k]||0),0), r)), h('div', { class: 'lbl' }, r === 'CRITICAL' ? r : tr('web.f.'+r.toLowerCase()+'_up')))),
+    h('button', { class: 'stat', onclick: () => switchTab('net') }, h('div', { class: 'num' }, s.stats.sockets), h('div', { class: 'lbl' }, tr('web.stat.sockets'))),
+    h('button', { class: 'stat', onclick: () => switchTab('ports') }, h('div', { class: 'num' }, s.stats.publicPorts || 0,
       s.stats.dangerousPorts ? h('span', { class: 'risk risk-HIGH', title: tr('web.stat.dangerous_title') }, ' ⚠ ' + s.stats.dangerousPorts) : ''), h('div', { class: 'lbl' }, tr('web.stat.public_ports'))),
-    h('div', { class: 'stat', onclick: () => switchTab('audit') }, h('div', { class: 'num' },
-      s.audit && s.audit.ready ? h('span', { class: 'st ' + (s.audit.fail ? 'st-fail' : s.audit.warn ? 'st-warn' : 'st-pass') }, s.audit.fail + s.audit.warn) : '—'),
+    h('button', { class: 'stat', onclick: () => switchTab('audit') }, h('div', { class: 'num' },
+      auditBadge(s.audit)),
       h('div', { class: 'lbl' }, tr('web.stat.audit'))),
     // Карточка fail2ban — только при установленном fail2ban.
-    s.fail2ban ? h('div', { class: 'stat', onclick: () => switchTab('fail2ban') }, h('div', { class: 'num' },
+    s.fail2ban ? h('button', { class: 'stat', onclick: () => switchTab('fail2ban') }, h('div', { class: 'num' },
       s.fail2ban.running ? s.fail2ban.banned : h('span', { class: 'st st-fail', title: tr('web.f2b.stopped') }, '⚠'),
       h('span', { class: 'muted', title: tr('web.stat.found24_title') }, ' · ' + s.fail2ban.found24h)), h('div', { class: 'lbl' }, tr('web.stat.fail2ban'))) : '',
-    h('div', { class: 'stat', onclick: () => switchTab('system') }, h('div', { class: 'num' }, s.systemFindings || 0), h('div', { class: 'lbl' }, tr('web.stat.system'))),
+    h('button', { class: 'stat', onclick: () => switchTab('system') }, h('div', { class: 'num' }, s.systemFindings || 0), h('div', { class: 'lbl' }, tr('web.stat.system'))),
     // Карточка сетевой нагрузки: при сводном признаке — красная.
-    s.net ? h('div', { class: 'stat', onclick: () => switchTab('netload') }, h('div', { class: 'num' },
+    s.net ? h('button', { class: 'stat', onclick: () => switchTab('netload') }, h('div', { class: 'num' },
       s.net.alerts ? h('span', { class: s.net.suspected ? 'risk risk-HIGH' : 'st st-warn' }, s.net.alerts) : '0'),
       h('div', { class: 'lbl' }, tr('web.stat.netload'))) : '',
     // Карточка метрик — только когда служба их собирает.
-    s.metrics && s.metrics.ready ? h('div', { class: 'stat', onclick: () => switchTab('metrics') }, h('div', { class: 'num' },
+    s.metrics && s.metrics.ready ? h('button', { class: 'stat', onclick: () => switchTab('metrics') }, h('div', { class: 'num' },
       currentMetric(s.metrics, 'cpu', s.metrics.cpu) + ' / ' + currentMetric(s.metrics, 'mem', s.metrics.mem),
       s.metrics.vm ? h('span', { class: s.metrics.stealOver ? 'st st-warn' : 'muted' }, ' · ' + currentMetric(s.metrics, 'steal', s.metrics.steal)) : ''),
       h('div', { class: 'lbl' }, tr('web.stat.metrics'))) : '',
   );
   const banner = $('banner');
-  const warnings = [...(s.warnings || []).map(tx), ...(s.stale ? [tr('web.data_stale')] : []), ...(state.refreshError ? [state.refreshError] : [])];
-  if (warnings.length) {
-    banner.replaceChildren(h('b', null, tr('web.limits') + ' '), warnings.join(' '));
-    banner.classList.remove('hidden');
-  } else banner.classList.add('hidden');
+  const warnings = (s.warnings || []).map(tx);
+  const stale = [s.stale && tr('web.data_stale'),state.refreshError].filter(Boolean).join(' · ');
+  $('freshness').textContent = stale;
+  $('limits').hidden = !warnings.length;
+  $('limits-title').textContent = tr('web.limits')+' '+warnings.length;
+  $('limits-list').replaceChildren(...warnings.map(w=>h('li',null,w)));
+  banner.classList.toggle('hidden',!warnings.length && !stale);
   $('btn-logout').classList.toggle('hidden', !s.auth);
   $('cnt-all').textContent = s.stats.total;
   $('cnt-suspicious').textContent = s.stats.total - (by.INFO || 0);
   $('cnt-net').textContent = s.stats.sockets;
   $('cnt-ports').textContent = s.stats.publicPorts || 0;
-  $('cnt-audit').textContent = s.audit && s.audit.ready ? s.audit.fail + s.audit.warn : '—';
+  $('cnt-audit').textContent = s.audit?.enabled && s.audit.ready && !s.audit.running ? s.audit.fail+s.audit.warn+s.audit.unknown : '—';
   $('cnt-system').textContent = s.systemFindings || 0;
   $('tabbtn-metrics').classList.toggle('hidden', !s.metrics);
+  $('resources').disabled = !s.metrics;
   $('tabbtn-netload').classList.toggle('hidden', !s.net);
   $('cnt-netload').textContent = s.net ? s.net.alerts : 0;
   $('tabbtn-fail2ban').classList.toggle('hidden', !s.fail2ban);
@@ -1142,9 +1265,12 @@ function renderSummary() {
 let renderedReport = null;
 function renderAll(skipUnchanged = false) {
   renderSummary();
-  const report = ['system','audit','ufw','changes'].includes(state.tab) ? state[state.tab] : null;
+  const key = {all:'processes',suspicious:'processes',net:'sockets',ports:'exposure',history:'events',logins:'auth'}[state.tab] || state.tab;
+  const data = state[key];
+  const report = ['system','audit','ufw','changes'].includes(state.tab) ? data : JSON.stringify(data);
   if (skipUnchanged && report && renderedReport && renderedReport.data === report && renderedReport.tab === state.tab && renderedReport.lang === I18N.lang) return;
   renderedReport = {data:report,tab:state.tab,lang:I18N.lang};
+  markFilters();
   switch (state.tab) {
     case 'suspicious': renderSuspicious(); break;
     case 'all': renderAllProcs(); break;
@@ -1186,36 +1312,47 @@ case 'history': state.events = (await api('/api/events?limit=2000')).events || [
 
 let loading = false;
 async function refresh() {
-  if (loading) return;
+  if (loading) { state.pending = true; return; }
+  state.pending = false;
   loading = true;
   try {
     state.status = await api('/api/status');
     state.csrf = state.status.csrf;
     if (!state.status.ready) {
+      state.summarySignature = null;
+      $('banner').classList.remove('hidden');
+      $('freshness').textContent = tr('web.data_stale');
       $('hostline').textContent = (state.status.warnings || []).map(tx).join(' · ') || tr('web.first_scan');
       setTimeout(autoRefresh, 1500);
       return;
     }
     // fail2ban удалили (или вкладка запомнилась с другого сервера): раздела
     // больше нет — уходим на вкладку по умолчанию.
-    if (state.tab === 'fail2ban' && !state.status.fail2ban) showTab('suspicious');
+    if (state.tab === 'fail2ban' && !state.status.fail2ban) showTab('overview');
     // Сбор метрик выключили — вкладок метрик и сетевой нагрузки нет.
-    if (state.tab === 'metrics' && !state.status.metrics) showTab('suspicious');
-    if (state.tab === 'netload' && !state.status.net) showTab('suspicious');
+    if (state.tab === 'metrics' && !state.status.metrics) showTab('overview');
+    if (state.tab === 'netload' && !state.status.net) showTab('overview');
     if (state.tab === 'suspicious' || state.tab === 'all') {
       state.processes = (await api('/api/processes')).processes || [];
+      if (state.selected && !state.processes.some(p=>p.key===state.selected)) {
+        $('process-exit').textContent = tr('tui.dashboard.exit',state.selected);
+        state.selected = '';
+      }
     }
+    if (state.pending) return;
     await loadTabData();
+    if (state.pending) return;
     state.refreshError = '';
     renderAll(true);
   } catch (e) {
-    if (e.message !== 'unauthorized') {
+    if (e.message !== 'unauthorized' && !state.pending) {
       state.refreshError = tr('web.refresh_error', e.message);
       renderSummary();
       toast(state.refreshError);
     }
   } finally {
     loading = false;
+    if (state.pending) return refresh();
   }
 }
 
@@ -1224,18 +1361,38 @@ function switchTab(tab) {
   refresh();
 }
 
-/** Переключает вкладку без загрузки данных. */
+function markFilters() {
+  const form = ['suspicious','all'].includes(state.tab) ? $('proc-filters') : $('tab-'+state.tab).querySelector('form');
+  const changed = (state.tab === 'tree' && ($('tree-q').value || $('tree-kernel').checked)) ||
+    (state.tab === 'system' && $('sys-all').checked) || form && [...form.elements].some(e=>e.type === 'checkbox' ? e.checked !== e.defaultChecked :
+    e.tagName === 'SELECT' ? e.selectedIndex>0 : e.value && e.value!==e.defaultValue);
+  $('filter-mark').classList.toggle('hidden', !changed);
+}
+
 function showTab(tab) {
+  const fields = [...$('proc-filters').querySelectorAll('input,select')];
+  const prop = f=>f.type==='checkbox'?'checked':'value';
+  if (['all','suspicious'].includes(state.tab)) state.filters[state.tab] = fields.map(f=>f[prop(f)]);
+  if (['all','suspicious'].includes(tab)) fields.forEach((f,i)=>{f[prop(f)] = state.filters[tab]?.[i] ?? (f.type==='checkbox'?false:'');});
+  if (state.tab !== tab) renderedReport = null;
   state.tab = tab;
+  const index = sections.findIndex(group=>group.includes(tab));
+  document.querySelectorAll('#sections button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+  document.querySelectorAll('.tabs button').forEach(b=>{
+    b.hidden = !sections[index].includes(b.dataset.tab);
+    b.setAttribute('aria-selected',String(b.dataset.tab===tab));
+  });
+  document.querySelector('.tabs').classList.toggle('hidden',sections[index].length===1);
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + tab));
   $('proc-filters').classList.toggle('hidden', !(tab === 'suspicious' || tab === 'all'));
-  try { localStorage.setItem('ssg.tab', tab); } catch (_) { /* приватный режим */ }
+  markFilters();
   hideTip();
 }
 
 let timer = null;
 function autoRefresh() {
+  if (loading) return;
   if (timer !== null && !document.hidden && $('modal').classList.contains('hidden')) refresh();
 }
 
@@ -1261,9 +1418,17 @@ async function init() {
     } catch (e) { toast(e.message); }
   });
 
+  document.querySelectorAll('#sections button').forEach((b,i)=>b.addEventListener('click',()=>switchTab(sections[i][0])));
+  $('density').addEventListener('change', e=>{
+    state.mode = Number(e.target.value);
+    $('sys-all').checked = state.mode===2;
+    $('a-status').value = state.mode===2 ? '' : 'attention';
+    renderAll();
+  });
+  $('profile').addEventListener('change',e=>{state.profile=Number(e.target.value);renderSummary();});
   document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $('m-range').addEventListener('change', (e) => { state.mrange = e.target.value; switchTab('metrics'); });
-  $('sys-all').addEventListener('change', renderSystem);
+  $('sys-all').addEventListener('change', () => renderAll());
   for (const id of ['proc-filters', 'net-filters', 'ports-filters', 'audit-filters', 'f2b-filters', 'hist-filters']) {
     const form = $(id);
     form.addEventListener('input', () => { state.showAll = {}; renderAll(); });
@@ -1279,8 +1444,8 @@ async function init() {
       if (state.tab === 'metrics') renderMetrics();
     }, 150);
   });
-  $('tree-q').addEventListener('input', renderTree);
-  $('tree-kernel').addEventListener('change', renderTree);
+  $('tree-q').addEventListener('input', () => renderAll());
+  $('tree-kernel').addEventListener('change', () => renderAll());
   $('tree-expand').addEventListener('click', () => { state.collapsed.clear(); renderTree(); });
   $('tree-collapse').addEventListener('click', () => { walkTree((n) => { if (n.children.length) state.collapsed.add(n.key); }); renderTree(); });
 
@@ -1318,8 +1483,7 @@ async function init() {
   setRefresh(sec);
 
   // Вкладку можно задать ссылкой: #tab=net
-  let tab = 'suspicious';
-  try { tab = localStorage.getItem('ssg.tab') || tab; } catch (_) { /* приватный режим */ }
+  let tab = 'overview';
   const th = location.hash.match(/^#tab=(\w+)$/);
   if (th && document.querySelector(`.tabs button[data-tab="${th[1]}"]`)) tab = th[1];
   switchTab(tab);
@@ -1402,13 +1566,30 @@ function renderLogins() {
 function renderTimeline() {
  const t=state.timeline || {};
  $('timeline-notes').replaceChildren(...(t.warnings || []).map(w=>h('p',{},tx(w))));
+ const raw = t.events || [];
+ const rows = t.groups ? t.groups.map(g=>({...raw[g.indices[0]], risk:g.risk, group:g})) : raw;
+ const content = e=>h('div',{},tx(e.detail),h('pre',{},(e.verifyCommands || []).join('\n')));
+ const details = e=>{
+   const g=e.group;
+   if (!g || g.indices.length===1) return content(e);
+   const label = g.confirmed ? tr('tui.dashboard.same')+' · '+e.processKey : tr('tui.dashboard.near');
+   const body = h('div');
+   const el = h('details',{},h('summary',{},label+' ×'+g.indices.length),body);
+   el.addEventListener('toggle',()=>{
+     if (el.open && !body.childElementCount) for (const i of g.indices) {
+       const r=raw[i];
+       body.append(h('b',null,fmtTime(r.time),' · ',r.kind,' · ',r.source,' · ',r.risk),content(r));
+     }
+   });
+   return el;
+ };
  renderTable('t-timeline',[
  {t:tr('web.col.time'),v:e=>e.time,r:e=>fmtTime(e.time)},
  {t:tr('tui.title.event'),v:e=>e.kind,r:e=>e.kind},
  {t:tr('tui.k.file'),v:e=>e.source,r:e=>e.source},
- {t:tr('tui.title.details'),v:e=>tx(e.detail),r:e=>h('div',{},tx(e.detail),h('pre',{},(e.verifyCommands || []).join('\n')))},
+ {t:tr('tui.title.details'),v:e=>tx(e.detail),r:details},
  {t:tr('web.col.risk'),v:e=>riskNum(e.risk),r:e=>riskBadge(e.risk)}
- ],t.events || [],null,'');
+ ],rows,null,'');
 }
 
 function renderChanges() {

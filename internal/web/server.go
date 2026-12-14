@@ -526,6 +526,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, sess sessi
 	if m := s.opt.Metrics; m != nil {
 		st.Metrics = m.Brief()
 	}
+	st.Latest = s.opt.Scanner.History().Events(3)
+	st.Diagnostics = s.opt.Scanner.Diagnostics(s.opt.Audit)
 	st.CheckSources(snap, auditInterval, s.opt.Scanner.InventoryInterval())
 	writeJSON(w, http.StatusOK, st)
 }
@@ -647,7 +649,7 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request, _ session)
 		report := reply.value.(systemReport)
 		items := make([]systemItem, 0, len(report.Findings))
 		for index, f := range report.Findings {
-			item := systemItem{Index: index, ID: f.ID, Title: f.Title, Path: f.Path, Risk: f.Risk, Suppressed: f.Suppressed, ReviewFirst: f.ReviewFirst}
+			item := systemItem{Incomplete: f.Incomplete(), Index: index, ID: f.ID, Title: f.Title, Path: f.Path, Risk: f.Risk, Suppressed: f.Suppressed, ReviewFirst: f.ReviewFirst}
 			if !f.ModTime.IsZero() {
 				item.ModTime = f.ModTime.Format(time.RFC3339Nano)
 			}
@@ -726,5 +728,6 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request, _ sessio
 		warnings = append(warnings, snap.Recent.Warnings...)
 		incomplete = incomplete || snap.Recent.Incomplete
 	}
-	writeJSON(w, 200, map[string]any{"events": investigate.Timeline(snap, s.opt.Scanner.History().Events(5000), snap.Recent, time.Now().Add(-since)), "warnings": warnings, "incomplete": incomplete})
+	events := investigate.Timeline(snap, s.opt.Scanner.History().Events(5000), snap.Recent, time.Now().Add(-since))
+	writeJSON(w, 200, map[string]any{"events": events, "groups": view.GroupTimeline(events), "warnings": warnings, "incomplete": incomplete})
 }
