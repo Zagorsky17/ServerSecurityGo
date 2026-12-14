@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 安装指定版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.1 bash
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.2 bash
 ```
 
 安装脚本会执行以下操作：
@@ -100,7 +100,11 @@ systemctl daemon-reload
 serversecuritygo
 ```
 
-默认打开**服务器状态**。选中一行并按 `Enter` 查看详情。七个分区依次为概览、进程、网络、安全、资源、历史和扫描器。左侧显示当前分区的面板。面板编号取决于启用的数据源。用 `Tab` 访问第十个以后的面板。在 Web 面板中先选择分区，再选择标签页。带有 `#tab=metrics` 的链接仍可直接打开指标页。
+默认打开**服务器状态**。选中一行并按 `Enter` 查看详情。七个分区依次为概览、进程、网络、安全、资源、历史和扫描器。
+
+面板按分区顺序连续编号。列表中的 `›` 表示当前选中的面板。网络分区依次显示 `[4] 网络`、`[5] 端口`、`[6] 网络负载` 和 `[7] UFW`。关闭网络负载监控后，UFW 的编号变为 6。使用 `Tab` 和 `Shift+Tab` 按相同的顺序切换面板，包括第十个以后的面板。
+
+在 Web 面板中先选择分区，再选择标签页。带有 `#tab=metrics` 的链接仍可直接打开指标页。
 
 简洁、标准和详细视图均显示 HIGH 和 CRITICAL 计数及检查覆盖缺口。“HIGH 及以上”包含 CRITICAL。会话期间，可疑进程列表和全部进程列表分别保留筛选条件。重新排序后仍按进程标识符保留选择。进程从快照中消失时，界面会给出提示。
 
@@ -567,7 +571,7 @@ server {
 
 ```bash
 /opt/serversecuritygo/scripts/update.sh            # 更新到最新发布版
-/opt/serversecuritygo/scripts/update.sh v1.2.1     # 更新到指定版本
+/opt/serversecuritygo/scripts/update.sh v1.2.2     # 更新到指定版本
 /opt/serversecuritygo/scripts/rollback.sh          # 回到上次更新之前的版本
 /opt/serversecuritygo/scripts/logs.sh              # 日志（最后 100 行，然后持续跟踪）
 /opt/serversecuritygo/scripts/logs.sh -p warning --since today

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/netload"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/scanner"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/selfcheck"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/view"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/web"
 )
 
@@ -355,7 +357,7 @@ func TestRemoteSourceOldService(t *testing.T) {
 	a.w, a.h = 160, 45
 	a.load()
 	press(a, r('5'))
-	if s := screen(a); !strings.Contains(s, "[5] Порты (0)") {
+	if s := screen(a); !strings.Contains(s, "› [5] Порты") || !strings.Contains(s, "Порты (0)") {
 		t.Errorf("панель портов:\n%s", s)
 	}
 }
@@ -747,7 +749,7 @@ func TestFail2banPanel(t *testing.T) {
 	}
 	s := screen(a)
 	for _, want := range []string{"[7] fail2ban (", "fail2ban запущен", "Попытки по часам", "Включённые jail", "recidive", "Самые активные адреса",
-		"fail2ban-client set", "203.0.113.7", "1-9/Tab"} {
+		"fail2ban-client set", "203.0.113.7", "1–9, 0/Tab"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("на экране нет %q\n%s", want, s)
 		}
@@ -801,20 +803,20 @@ func TestNoFail2banPanel(t *testing.T) {
 	a.load()
 	s := screen(a)
 	// Отключённый fail2ban не оставляет пустого номера.
-	if strings.Contains(s, "fail2ban") || a.panelNum(pUFW) != 7 || a.panelNum(pSys) != 9 || !strings.Contains(s, "Сканер") {
+	if strings.Contains(s, "fail2ban") || a.panelNum(pUFW) != 7 || a.panelNum(pSys) != 8 || !strings.Contains(s, "Сканер") {
 		t.Errorf("панели без fail2ban:\n%s", s)
 	}
-	press(a, r('9'))
+	press(a, r('8'))
 	if a.focus != pSys {
-		t.Errorf("8 → %d, нужна «Система»", a.focus)
+		t.Fatalf("8 → %d, нужна «Система»", a.focus)
 	}
 	press(a, r('0'))
 	if a.focus != pMetrics {
-		t.Errorf("9 → %d, нужны «Метрики»", a.focus)
+		t.Fatalf("0 → %d, нужны «Метрики»", a.focus)
 	}
 	press(a, Key{Kind: KeyTab})
-	if a.focus != pLoad {
-		t.Errorf("0 → %d, нужна «Сетевая нагрузка»", a.focus)
+	if a.focus != pHist {
+		t.Fatalf("Tab → %d, нужна «История»", a.focus)
 	}
 	press(a, Key{Kind: KeyTab})
 	if a.focus != pScanner {
@@ -1101,6 +1103,78 @@ func TestMetricsPanel(t *testing.T) {
 	}
 }
 
+func TestSectionPanelOrder(t *testing.T) {
+	a, _ := newTestApp(t, 120, 35)
+	a.load()
+	a.data.Status.Panels = &view.Panels{Logins: true, Learning: true, Changes: true, Timeline: true}
+	a.data.Status.Fail2ban = &view.Fail2banBrief{}
+	want := []panelID{pStatus, pSusp, pProcs, pNet, pPorts, pLoad, pUFW, pSys, pAudit,
+		pAuth, pF2B, pLearning, pMetrics, pHist, pChanges, pTimeline, pScanner}
+	if got := a.visible(); !slices.Equal(got, want) {
+		t.Fatalf("порядок панелей %v, ожидался %v", got, want)
+	}
+}
+
+func TestNetworkPanelOrder(t *testing.T) {
+	a, _ := newTestApp(t, 80, 24)
+	a.load()
+	panels := []panelID{pNet, pPorts, pLoad, pUFW}
+	for i, active := range panels {
+		press(a, r('4'+rune(i)))
+		s := screen(a)
+		if a.focus != active || a.err != nil {
+			t.Fatal(active, a.focus, a.err)
+		}
+		prev := -1
+		for j, p := range panels {
+			label := fmt.Sprintf("[%d] %s", 4+j, a.panelTitle(p))
+			pos := strings.Index(s, label)
+			if pos <= prev || strings.Count(s, label) != 1 || strings.Contains(s, "› "+label) != (p == active) {
+				t.Fatalf("нарушен порядок или выбор %s:\n%s", label, s)
+			}
+			prev = pos
+		}
+		press(a, Key{Kind: KeyTab})
+		if want := []panelID{pPorts, pLoad, pUFW, pSys}[i]; a.focus != want {
+			t.Fatalf("Tab от %v → %v, ожидалась %v", active, a.focus, want)
+		}
+		press(a, Key{Kind: KeyBackTab})
+		if a.focus != active {
+			t.Fatal("Shift+Tab", active, a.focus)
+		}
+	}
+	screen(a)
+	row := a.rects[pLoad]
+	press(a, Key{Kind: KeyMouse, Button: 0, Press: true, X: 3, Y: row.y})
+	if a.focus != pLoad || !strings.Contains(screen(a), "› [6] Сетевая нагрузка") {
+		t.Fatal("не выбрана строка сетевой нагрузки")
+	}
+	press(a, Key{Kind: KeyEnter}, Key{Kind: KeyMouse, Button: 0, Press: true, X: 3, Y: row.y})
+	if a.inMain || a.focus != pLoad {
+		t.Fatal("клик по активной строке не вернул фокус")
+	}
+}
+
+func TestPanelOrderWithoutOptionalSources(t *testing.T) {
+	a, _ := newTestApp(t, 80, 24)
+	a.focus = pNet
+	a.load()
+	a.data.Status.Net = nil
+	a.data.Status.Metrics = nil
+	a.data.Status.Fail2ban = nil
+	a.data.Status.Panels = &view.Panels{}
+	if got := a.visible(); !slices.Equal(got, []panelID{pStatus, pSusp, pProcs, pNet, pPorts, pUFW, pSys, pAudit, pHist, pScanner}) {
+		t.Fatal(got)
+	}
+	for _, height := range []int{a.minHeight(), 24} {
+		a.h = height
+		s := screen(a)
+		if !strings.Contains(s, "[6] UFW") || strings.Contains(s, "Сетевая нагрузка") || a.rects[pNet].h < 3 {
+			t.Fatal(s)
+		}
+	}
+}
+
 // TestNetLoadPanel: панель «Сетевая нагрузка» показывает порты,
 // источники и счётчики, сводный признак виден в «Сводке».
 func TestNetLoadPanel(t *testing.T) {
@@ -1128,10 +1202,9 @@ func TestNetLoadPanel(t *testing.T) {
 	if !a.hasNet() {
 		t.Fatal("панель сетевой нагрузки не появилась")
 	}
-	// Панель последняя: Tab из «Метрик» ведёт на неё.
-	a.focusPanel(pLoad)
+	press(a, r('6'))
 	s := screen(a)
-	for _, want := range []string{"[12] Сетевая нагрузка", "443", "Источники соединений", "Счётчики ядра", "203.0.113"} {
+	for _, want := range []string{"[6] Сетевая нагрузка", "443", "Источники соединений", "Счётчики ядра", "203.0.113"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("на экране нет %q:\n%s", want, s)
 		}

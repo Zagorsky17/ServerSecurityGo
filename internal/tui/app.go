@@ -107,7 +107,8 @@ type Options struct {
 type App struct {
 	timeGroups                       []view.TimelineGroup
 	mode, profile                    int
-	sections                         [7]rect
+	sections                         [len(sections)]rect
+	focusRow                         rect
 	home                             []view.Row
 	selected                         [nPanels]string
 	logins                           []model.LoginEvent
@@ -342,19 +343,23 @@ func procMatches(l i18n.Lang, f string, p view.Summary) bool {
 	return matches(f, fields...)
 }
 
-// visible — панели, которые сейчас есть на экране, по порядку. Панель
-// fail2ban есть, только если fail2ban установлен; без неё номера
-// остальных панелей сдвигаются, и клавиши 1…N всегда идут подряд.
+// Номера, клавиши и Tab следуют одному порядку. У старой службы
+// без разделов остаётся прежняя раскладка панелей.
 func (a *App) visible() []panelID {
 	var available view.Panels
+	order := make([]panelID, 0, nPanels)
 	if a.data != nil && a.data.partial {
 		available = *a.data.Status.Panels
-	}
-	out := make([]panelID, 0, nPanels)
-	for p := pStatus; p < nPanels; p++ {
-		if p == pScanner && (a.data == nil || !a.data.partial) {
-			continue
+		for _, group := range sections {
+			order = append(order, group.panels...)
 		}
+	} else {
+		for p := pStatus; p < pScanner; p++ {
+			order = append(order, p)
+		}
+	}
+	out := order[:0]
+	for _, p := range order {
 		if p == pAuth && !available.Logins && (a.data == nil || a.data.Auth == nil) {
 			continue
 		}
@@ -408,21 +413,16 @@ func (a *App) hasF2B() bool {
 	return a.data != nil && (a.data.partial && a.data.Status.Fail2ban != nil || a.data.Fail2ban != nil && a.data.Fail2ban.Installed)
 }
 
-// panelNum — номер панели на экране (и клавиша для перехода к ней).
+// panelNum возвращает номер на экране или 0 для скрытой панели.
 func (a *App) panelNum(p panelID) int {
-	for i, v := range a.visible() {
-		if v == p {
-			return i + 1
-		}
-	}
-	return 0
+	return slices.Index(a.visible(), p) + 1
 }
 
 // cyclePanel переходит к следующей (d = 1) или предыдущей (d = -1)
 // видимой панели.
 func (a *App) cyclePanel(d int) {
 	vis := a.visible()
-	i := max(a.panelNum(a.focus)-1, 0)
+	i := max(slices.Index(vis, a.focus), 0)
 	a.focusPanel(vis[(i+d+len(vis))%len(vis)])
 }
 
@@ -1066,6 +1066,9 @@ func (a *App) mouse(k Key) {
 		return
 	}
 	target := panelID(-1)
+	if a.focusRow.has(k.X, k.Y) {
+		target = a.focus
+	}
 	for p := pStatus; p < nPanels; p++ {
 		if a.rects[p].has(k.X, k.Y) {
 			target = p

@@ -7,7 +7,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/view"
 )
 
-var sections = []struct {
+var sections = [...]struct {
 	title  string
 	panels []panelID
 }{
@@ -66,10 +66,16 @@ func (a *App) sectionLayout(w, h int) {
 	}
 	a.scr.Text(0, 1, w, fmt.Sprintf("CRITICAL %d · HIGH+ %d · ⚠ %d", by["CRITICAL"]+s.SystemCritical, by["HIGH"]+by["CRITICAL"]+s.SystemHigh, len(s.Warnings)), style)
 	vis := a.visible()
+	current := a.section()
+	// В низком окне оставляем место для рамки и хотя бы одной строки данных.
+	compact := h < 2+len(sections)+len(sections[current].panels)+3
 	y := 2
 	for i, group := range sections {
+		if compact && i != current {
+			continue
+		}
 		style := stDim
-		if i == a.section() {
+		if i == current {
 			style = stAccent
 		}
 		a.sections[i] = rect{0, y, w, 1}
@@ -79,15 +85,28 @@ func (a *App) sectionLayout(w, h int) {
 		}
 		a.scr.Text(0, y, w, "  "+title, style)
 		y++
-		if i != a.section() {
+		if i != current || len(group.panels) == 1 {
 			continue
 		}
 		for _, p := range group.panels {
-			if p == a.focus || !slices.Contains(vis, p) {
+			index := slices.Index(vis, p)
+			if index < 0 {
 				continue
 			}
-			a.rects[p] = rect{2, y, w - 2, 1}
-			a.drawList(p, a.rects[p])
+			row := rect{0, y, w, 1}
+			prefix, style := "  ", stDim
+			if p == a.focus {
+				prefix, style = "› ", stActive
+				a.focusRow = row
+			} else {
+				a.rects[p] = row
+				a.headers[p] = 0
+			}
+			label := fmt.Sprintf("%s[%d] %s", prefix, index+1, a.panelTitle(p))
+			if f := a.lists[p].filter; f != "" {
+				label += " · /" + f
+			}
+			a.scr.Text(0, y, w, label, style)
 			y++
 		}
 	}
