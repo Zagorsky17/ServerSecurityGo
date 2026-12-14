@@ -199,6 +199,9 @@ func TestLogReport(t *testing.T) {
 	root := installed(t)
 	write(t, root, "var/log/fail2ban.log", demoLog())
 	rep, fs := build(t, NewCollector(), root, server)
+	if !rep.Time.Equal(now) {
+		t.Fatal("report time", rep.Time)
+	}
 	if !rep.LogAvailable || rep.Version != "1.0.2" || len(rep.LogFiles) != 1 || rep.LogFiles[0] != "/var/log/fail2ban.log" {
 		t.Fatalf("журнал: available=%v version=%q files=%v", rep.LogAvailable, rep.Version, rep.LogFiles)
 	}

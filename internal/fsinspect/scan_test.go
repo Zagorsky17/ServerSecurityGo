@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 )
 
 func fixture(t *testing.T) (Options, func(string, string)) {
@@ -188,6 +189,13 @@ func TestRateCancellation(t *testing.T) {
 	o, write := fixture(t)
 	for i := 0; i < 110; i++ {
 		write(fmt.Sprintf("files/%03d", i), "x")
+	}
+	pressure, stop := context.WithCancel(t.Context())
+	defer stop()
+	pressure = pace.WithPressure(pressure, func() bool { stop(); return true })
+	o.Rate = 1000
+	if rep := Scan(pressure, o); !rep.Incomplete || rep.Scanned != 100 {
+		t.Fatal("interrupted inventory", rep.Scanned, rep.Incomplete)
 	}
 	o.Rate = 1
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)

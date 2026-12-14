@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +46,17 @@ func TestRecentBoundedNoLinks(t *testing.T) {
 	}
 	root, _ := os.OpenRoot(r)
 	defer root.Close()
+	pressure, stop := context.WithCancel(t.Context())
+	defer stop()
+	pressure = pace.WithPressure(pressure, func() bool { stop(); return true })
+	paths := make([]string, 256)
+	for i := range paths {
+		paths[i] = "etc/visible"
+	}
+	visited := 0
+	if Walk(pressure, root, paths, 300, func(string, os.FileInfo) { visited++ }) || pressure.Err() == nil || visited != 255 {
+		t.Fatal("interrupted walk reported complete")
+	}
 	if Walk(context.Background(), root, []string{"etc"}, 1, func(string, os.FileInfo) {}) {
 		t.Fatal("path budget")
 	}
@@ -52,10 +64,10 @@ func TestRecentBoundedNoLinks(t *testing.T) {
 func TestTimelineOrderAndSources(t *testing.T) {
 	now := time.Now()
 	snap := &model.Snapshot{Auth: &model.AuthReport{Events: []model.LoginEvent{{Time: now.Add(-time.Minute), Kind: "login", User: "root", IP: "192.0.2.1", Source: "auth", Risk: model.RiskHigh}}}}
-	events := []model.Event{{Time: now, Type: model.EvStarted, Details: i18n.L("process"), Risk: model.RiskCritical}}
+	events := []model.Event{{Time: now, Type: model.EvStarted, Key: "7:22", Details: i18n.L("process"), Risk: model.RiskCritical}}
 	files := &model.RecentReport{Files: []model.RecentFile{{Path: "/etc/crontab", ChangeTime: now.Add(-2 * time.Minute), ModTime: now.Add(-time.Hour)}}}
 	out := Timeline(snap, events, files, now.Add(-time.Hour))
-	if len(out) != 3 || out[0].Kind != model.EvStarted || out[1].Kind != "login" || out[2].Kind != "file" {
+	if len(out) != 3 || out[0].Kind != model.EvStarted || out[0].ProcessKey != "7:22" || out[1].ProcessKey != "" || out[1].Kind != "login" || out[2].Kind != "file" {
 		t.Fatal(out)
 	}
 }

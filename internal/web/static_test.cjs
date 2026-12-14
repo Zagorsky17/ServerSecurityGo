@@ -296,3 +296,59 @@ test('audit separates unavailable, in progress, unknown and not applicable', () 
  assert.equal(ctx.auditBadge({enabled:true,running:true}),'web.audit.running');
  assert.equal(ctx.auditBadge({enabled:true,ready:true,fail:0,warn:0,unknown:3,na:2}),'tui.dashboard.audit|0|3|2');
 });
+
+test('dashboard keeps problems visible, opens detail and clears recovered scanner errors', () => {
+  const elements = {};
+  const $ = id => elements[id] ??= {
+    options: [], replaceChildren(...children) { this.children = children; },
+    classList: {toggle(name, value) { this[name] = value; }}
+  };
+  const state = {mode:0, profile:0, tab:'overview'};
+  const ctx = vm.createContext({state, $, I18N:{lang:'en'}, h:(tag,attrs,...children)=>({tag,attrs,children}),
+    tx:String, tr:(...args)=>args.join(' '), fmtTime:String, fmtMetric:String, fmtBytes:String,
+    switchTab:tab=>{state.tab=tab}});
+  vm.runInContext(functions(['dashboard']),ctx);
+  const status = {dashboard:[
+    {tab:'history', level:2, text:'details'},
+    {tab:'suspicious', level:2, alert:true, text:'critical'},
+    {tab:'scanner', level:0, alert:true, text:'partial'}
+  ], profiles:[{name:'General',rows:[]},{name:'VPN',rows:['network']}],
+    diagnostics:{cpu:null, tasks:[{name:'scan',failed:true,pressure:true}]},
+    journal:{enabled:true,pendingBytes:100,invalid:2,lost:3},sources:[{name:'metrics',stale:true}]};
+  ctx.dashboard(status);
+  assert.deepEqual($('dashboard').children.map(b=>b.children[0].children[0]),['critical','partial']);
+  assert.equal($('typical').children[0].children[0],'tui.dashboard.learning');
+  state.mode=2; state.profile=1;
+  ctx.dashboard(status);
+  assert.equal($('dashboard').children.length,3);
+  assert.equal($('typical').children[1].children[0].children[0],'network');
+  $('dashboard').children[2].attrs.onclick();
+  assert.equal(state.tab,'scanner');
+  ctx.dashboard(status);
+  assert.equal($('attention').children.length,2);
+  assert.match($('scanner-info').children[0].children[0],/— —/);
+  assert.match($('scanner-info').children[1].children[0],/100 2 3/);
+  assert.match($('task-info').children[0].attrs.class,/problem/);
+  assert.equal($('source-info').children[0].attrs.class,'problem');
+  ctx.dashboard({dashboard:[], diagnostics:{cpu:0,tasks:[]},sources:[]});
+  assert.equal($('attention').classList.hidden,true);
+  assert.match($('scanner-info').children[0].children[0],/ 0 —/);
+  assert.equal($('task-info').children.length,0);
+  assert.equal($('source-info').children.length,0);
+});
+
+test('process tabs keep independent filters and indicate an active filter', () => {
+  const query={value:'worker',defaultValue:''}, kernel={type:'checkbox',checked:true,defaultChecked:false};
+  const fields=[query,kernel], mark={classList:{toggle(name,value){this[name]=value}}};
+  const form={elements:fields,querySelectorAll:()=>fields,classList:{toggle(){}}};
+  const ctx=vm.createContext({state:{tab:'suspicious',filters:{}},sections:[['suspicious','all']],
+    document:{querySelectorAll:()=>[],querySelector:()=>form},$:id=>id==='filter-mark'?mark:form,hideTip(){}});
+  vm.runInContext('let renderedReport;'+functions(['showTab','markFilters']),ctx);
+  ctx.showTab('all');
+  assert.deepEqual([query.value,kernel.checked,mark.classList.hidden],['',false,true]);
+  query.value='web';
+  ctx.showTab('suspicious');
+  assert.deepEqual([query.value,kernel.checked,mark.classList.hidden],['worker',true,false]);
+  ctx.showTab('all');
+  assert.deepEqual([query.value,kernel.checked,mark.classList.hidden],['web',false,false]);
+});

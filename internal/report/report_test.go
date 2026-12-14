@@ -209,8 +209,13 @@ func TestAuditReport(t *testing.T) {
 			Evidence: []i18n.Msg{i18n.L(evil)}, FixCommand: "a || b"},
 		{ID: "ssh_port", Group: model.AuditGroupSSH, Title: i18n.L("port"), Status: model.AuditPass, Severity: model.RiskInfo},
 		{ID: "acct_empty_password", Group: model.AuditGroupAccounts, Title: i18n.L("empty"), Status: model.AuditUnknown, Severity: model.RiskCritical},
+		{ID: "test_na", Status: model.AuditNA},
+		{ID: "test_na_2", Status: model.AuditNA},
 	}
 	a := &Audit{View: view.BuildAudit(true, false, 0, &model.AuditReport{Time: time.Now(), Checks: checks}), Hostname: "h", Version: "t"}
+	if summary := a.doc(i18n.EN, false).Summary; !strings.Contains(summary, "N/A 2 · unknown 1") {
+		t.Error(summary)
+	}
 	if v, found := a.Verdict(); v != model.RiskHigh || !found || !a.Incomplete() {
 		t.Errorf("итог: %s %v %v", v, found, a.Incomplete())
 	}

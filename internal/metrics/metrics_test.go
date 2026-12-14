@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -517,6 +518,48 @@ func TestMissingAndStaleSamples(t *testing.T) {
 	writeProcFiles(t, root, map[string]string{"stat": "corrupt"})
 	if _, err := c.Collect(time.Now()); err == nil || !c.Brief().Stale {
 		t.Fatal("corrupt stat refreshed sample")
+	}
+}
+
+type extraValues map[string]float64
+
+func (e extraValues) Sample(time.Time, float64) map[string]float64 { return e }
+
+func TestCounterGapAndRecovery(t *testing.T) {
+	files := baseFiles()
+	root := fakeProc(t, files)
+	extra := extraValues{"net_estab": 7}
+	c := New(Options{ProcRoot: root, HostRoot: root, Extra: extra, Interval: time.Minute})
+	now := time.Now()
+	if _, err := c.Collect(now); err != nil {
+		t.Fatal(err)
+	}
+	delete(extra, "net_estab")
+	writeProcFiles(t, root, map[string]string{"diskstats": "", "net/dev": ""})
+	for i := 1; i <= 3; i++ {
+		if i == 2 {
+			writeProcFiles(t, root, files)
+			extra["net_estab"] = 0
+		}
+		if _, err := c.Collect(now.Add(time.Duration(i) * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		v := c.View(RangeHour)
+		for _, k := range []string{"net_estab", KeyNetRx, KeyDiskRead} {
+			want := i == 3 || (i == 2 && k == "net_estab")
+			value, present := v.Current[k]
+			if present != want || value != 0 || slices.Contains(v.Now.Missing, k) == want {
+				t.Fatalf("step %d: %s = %v present=%v missing=%v", i, k, value, present, v.Now.Missing)
+			}
+		}
+	}
+	writeProcFiles(t, root, map[string]string{"stat": "corrupt"})
+	if _, err := c.Collect(now.Add(4 * time.Second)); err == nil || !c.Brief().Stale || !c.View(RangeHour).Stale {
+		t.Fatal("error hidden until timeout")
+	}
+	writeProcFiles(t, root, files)
+	if _, err := c.Collect(now.Add(5 * time.Second)); err != nil || c.Brief().Stale || c.View(RangeHour).Stale {
+		t.Fatal("metrics still stale", err)
 	}
 }
 
