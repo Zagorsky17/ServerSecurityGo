@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Zagorsky17/ServerSecurityGo/internal/history"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/metrics"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/telemetry"
 )
 
 func TestOverviewKeepsIncompleteAndChanges(t *testing.T) {
@@ -123,5 +126,43 @@ func TestDashboardProfilesAndGrouping(t *testing.T) {
 	g := GroupTimeline(events)
 	if len(g) != 3 || !g[0].Confirmed || !reflect.DeepEqual(g[0].Indices, []int{0, 4}) || g[2].Confirmed || g[2].Risk != model.RiskHigh {
 		t.Fatal(g)
+	}
+}
+
+func TestDashboardFailureAndRecovery(t *testing.T) {
+	now := time.Now()
+	snap := &model.Snapshot{Time: now}
+	m := &metrics.Brief{Time: now, Ready: true, CPU: 32}
+	for _, fail := range []bool{true, false} {
+		st := BuildStatus(Status{Metrics: m, Diagnostics: &telemetry.Report{Tasks: []telemetry.Task{
+			{Name: i18n.T("tui.panel.procs"), Failed: fail},
+			{Name: i18n.T("tui.panel.metrics"), Failed: fail},
+		}}}, snap)
+		st.CheckSources(snap, 0, 0)
+		if st.Stale != fail || st.Metrics.Stale != fail || m.Stale || len(st.Sources) != 2 || st.Dashboard[2].Alert != fail || (len(st.Warnings) > 0) != fail {
+			t.Fatal(st)
+		}
+		for _, source := range st.Sources {
+			if source.Stale != fail || source.Incomplete != fail {
+				t.Fatal(source)
+			}
+		}
+	}
+	m.Missing = []string{metrics.KeyCPU}
+	st := BuildStatus(Status{Metrics: m}, snap)
+	st.CheckSources(snap, 0, 0)
+	if !st.Sources[1].Incomplete || len(st.Warnings) != 1 || !st.Dashboard[2].Alert || st.Dashboard[4].Text.Args[0].In(i18n.EN) != "—" {
+		t.Fatal(st)
+	}
+}
+
+func TestJournalWarnings(t *testing.T) {
+	for _, j := range []history.Journal{{PendingBytes: 1}, {ReadError: "read"}, {WriteError: "write"}, {Invalid: 1}, {Lost: 1}} {
+		j.Enabled = true
+		st := Status{}
+		st.CheckJournal(j)
+		if len(st.Warnings) != 1 || st.Journal != j {
+			t.Fatal(j, st.Warnings)
+		}
 	}
 }

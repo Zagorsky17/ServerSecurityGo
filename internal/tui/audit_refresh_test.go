@@ -138,7 +138,7 @@ func TestRemoteAuditCacheRefreshesWithoutFullAudit(t *testing.T) {
 }
 
 func TestRemoteActivePanel(t *testing.T) {
-	var status, processes, other atomic.Int32
+	var status, processes, other, connections atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/api/status":
@@ -148,6 +148,12 @@ func TestRemoteActivePanel(t *testing.T) {
 			processes.Add(1)
 			io.WriteString(w, "{}")
 		case "/api/logins":
+			io.WriteString(w, "{}")
+		case "/api/connections":
+			if connections.Add(1) == 1 {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			io.WriteString(w, "{}")
 		default:
 			other.Add(1)
@@ -166,6 +172,15 @@ func TestRemoteActivePanel(t *testing.T) {
 	a.focusPanel(pAuth)
 	if a.err != nil || a.data.panel != pAuth || status.Load() != 4 || processes.Load() != 1 || other.Load() != 0 {
 		t.Fatalf("requests %d %d %d, error %v", status.Load(), processes.Load(), other.Load(), a.err)
+	}
+	previous := a.data
+	a.focusPanel(pNet)
+	if a.err == nil || a.data != previous || a.focus != pAuth {
+		t.Fatal("failed request replaced last panel", a.err, a.focus)
+	}
+	a.focusPanel(pNet)
+	if a.err != nil || a.focus != pNet || a.data.panel != pNet || connections.Load() != 2 {
+		t.Fatal("retry failed", a.err, a.focus)
 	}
 }
 

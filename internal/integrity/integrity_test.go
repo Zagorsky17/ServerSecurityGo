@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 )
 
 func write(t *testing.T, root, p, s string) {
@@ -292,6 +293,13 @@ func TestHashCancellationAndContent(t *testing.T) {
 	sum, err := b.hash(context.Background(), root, "file")
 	if err != nil || sum.MD5 != md("known") || len(sum.SHA256) != 64 {
 		t.Fatalf("%+v %v", sum, err)
+	}
+	pressure, stop := context.WithCancel(t.Context())
+	defer stop()
+	pressure = pace.WithPressure(pressure, func() bool { stop(); return true })
+	b.bytes = (1 << 20) - 1
+	if _, err := b.hash(pressure, root, "file"); err != context.Canceled {
+		t.Fatal("interrupted hash accepted", err)
 	}
 	b.rate = 1
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)

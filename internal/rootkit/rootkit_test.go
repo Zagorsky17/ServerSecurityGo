@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 )
 
 func write(t *testing.T, root, name, data string) {
@@ -218,6 +219,12 @@ func TestSweepBoundariesAndConcurrency(t *testing.T) {
 	process(t, p, "2048", 2048, 2048, 0, 1)
 	c := New(Options{ProcRoot: p, HostRoot: h})
 	c.confirmDelay = 0
+	pressure, stop := context.WithCancel(t.Context())
+	defer stop()
+	pressure = pace.WithPressure(pressure, func() bool { stop(); return true })
+	if err := c.Sweep(pressure); err != context.Canceled || c.complete {
+		t.Fatal("interrupted sweep", err, c.complete)
+	}
 	c.batchPause = 0
 	c.list = func(string) (map[int]bool, error) { return map[int]bool{}, nil }
 	if err := c.Sweep(context.Background()); err != nil {
