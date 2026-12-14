@@ -222,9 +222,10 @@ func TestInstallerDoesNotStartBackgroundWork(t *testing.T) {
 	script = strings.Replace(script, ". /etc/os-release", `. "$TEST_OS"`, 1)
 	setup := `id(){ echo 0; }
 git(){
- mkdir -p "$TEST_APP/scripts"
- cp "$TEST_LIB" "$TEST_APP/scripts/lib.sh"
- echo SSG_LISTEN_ADDR=off > "$TEST_APP/.env.example"
+ case " $* " in
+   *" clone "*|*" fetch "*) command git -c "url.$TEST_REPO.insteadOf=$REPO_URL" "$@" ;;
+   *) command git "$@" ;;
+ esac
 }
 systemctl(){ echo "unexpected systemctl: $*" >&2; exit 9; }
 `
@@ -247,11 +248,35 @@ BIN
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("bash", filepath.Join(dir, "install.sh"))
-	cmd.Env = append(os.Environ(), "SSG_VERSION=fixture", "TEST_OS="+filepath.Join(dir, "os-release"), "TEST_APP="+app, "TEST_LIB="+filepath.Join(dir, "lib.sh"), "TEST_CALLS="+filepath.Join(dir, "calls"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, output)
+	repo := filepath.Join(dir, "fixture")
+	cmd := exec.Command("bash", "-ec", `
+ git init -q "$1"
+ cd "$1"
+ mkdir scripts
+ cp ../lib.sh scripts/lib.sh
+ echo SSG_LISTEN_ADDR=off >.env.example
+ printf 'bin/\n.env\nallowlist.json\n' >.gitignore
+ git add .
+ git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qm fixture
+ git tag v1.2.0
+ echo updated >revision
+ git add revision
+ git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit -qm update
+ git tag v1.2.1
+ `, "test", repo)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture %v: %s", err, out)
 	}
+	install := func(path string, ok bool) {
+		t.Helper()
+		cmd := exec.Command("bash", filepath.Join(dir, "install.sh"))
+		cmd.Env = append(os.Environ(), "SSG_VERSION=v1.2.1", "TEST_OS="+filepath.Join(dir, "os-release"), "TEST_APP="+path, "TEST_REPO="+repo, "TEST_CALLS="+filepath.Join(dir, "calls"), "GIT_ALLOW_PROTOCOL=file")
+		if output, err := cmd.CombinedOutput(); (err == nil) != ok {
+			t.Fatalf("install %s: %v: %s", path, err, output)
+		}
+	}
+	install(app, true)
+	install(app, false)
 	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
 	if err != nil || string(calls) != "unit\nlink\nself\n" {
 		t.Fatalf("installation incomplete: %s, %v", calls, err)
@@ -260,14 +285,52 @@ BIN
 	if err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("configuration permissions: %v, %v", st, err)
 	}
+	for _, item := range []string{"clean", ".env", "allowlist.json", "bin/serversecuritygo", "scripts/lib.sh", "foreign", "symlink"} {
+		t.Run(item, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "app")
+			cmd := exec.Command("bash", "-ec", `
+    git clone -q --branch v1.2.0 "$1" "$2"
+    cd "$2"
+    git remote set-url origin https://github.com/Zagorsky17/ServerSecurityGo.git
+    mkdir bin
+   `, "test", repo, target)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("clone %v: %s", err, out)
+			}
+			switch item {
+			case "foreign":
+				if err := exec.Command("git", "-C", target, "remote", "set-url", "origin", "https://example.com/other.git").Run(); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Symlink(target, target+"-link"); err != nil {
+					t.Fatal(err)
+				}
+				target += "-link"
+			case "clean":
+			default:
+				write(t, filepath.Join(target, item), "preserve")
+			}
+			install(target, item == "clean")
+			_, err := os.Stat(filepath.Join(target, "revision"))
+			if (err == nil) != (item == "clean") {
+				t.Fatal("unexpected checkout", err)
+			}
+			if item != "clean" && item != "foreign" && item != "symlink" {
+				if b, err := os.ReadFile(filepath.Join(target, item)); err != nil || string(b) != "preserve" {
+					t.Fatal("changed user file", err)
+				}
+			}
+		})
+	}
 }
 
-func TestReleaseVerificationBeforeExecution(t *testing.T) {
+func TestReleaseDownloadWithoutGitHubCLI(t *testing.T) {
 	lib, err := filepath.Abs("../../scripts/lib.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"valid", "checksum", "signature", "commit", "version", "missing"} {
+	for _, mode := range []string{"valid", "checksum", "version", "missing", "offline"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			cmd := exec.Command("bash", "-c", `
@@ -276,31 +339,30 @@ func TestReleaseVerificationBeforeExecution(t *testing.T) {
  cd "$TMPDIR"
  have_go(){ return 1; }
  detect_arch(){ echo amd64; }
- git(){ [[ "$MODE" != commit ]] && printf '%040d\n' 1; }
+ gh(){ touch unexpected; exit 9; }
  curl(){
-  local path="$5"
-  case "$path" in
-    */SHA256SUMS)
+  local path="$5" url="$6" ver=v1
+  if [[ "$MODE" == version ]]; then ver=v2; fi
+  case "$url" in
+    "https://github.com/$REPO_SLUG/releases/download/v1/serversecuritygo-linux-amd64")
+      [[ "$MODE" != offline ]] || return 1
+      printf '%s\n' '#!/bin/sh' 'touch executed' "echo \"serversecuritygo $ver (test)\"" > "$path" ;;
+    "https://github.com/$REPO_SLUG/releases/download/v1/SHA256SUMS")
+      [[ "$MODE" != missing ]] || return 1
       (cd "$(dirname "$path")" && sha256sum serversecuritygo-linux-amd64 > SHA256SUMS)
       if [[ "$MODE" == checksum ]]; then echo invalid >> "$(dirname "$path")/serversecuritygo-linux-amd64"; fi ;;
-    */provenance.json)
-      [[ "$MODE" != missing ]] || return 1
-      echo '{}' > "$path" ;;
-    *) printf '%s\n' '#!/bin/sh' 'touch executed' 'echo "serversecuritygo v1 (test)"' > "$path" ;;
+    *) touch unexpected; exit 9 ;;
   esac
  }
- gh(){
-  [[ "$*" == "attestation verify "* && "$*" == *" --bundle "*" --repo $REPO_SLUG --signer-workflow $REPO_SLUG/.github/workflows/release.yml --source-ref refs/tags/$TAG --source-digest 0000000000000000000000000000000000000001 --deny-self-hosted-runners" && "$MODE" != signature ]]
- }
- TAG=v1
- if [[ "$MODE" == version ]]; then TAG=v2; fi
- obtain_binary "$TMPDIR/new" "$TAG"
+ obtain_binary "$TMPDIR/new" v1
  `, "test", lib)
 			cmd.Env = append(os.Environ(), "MODE="+mode, "PATH="+shellEnv(t), "TMPDIR="+dir)
 			out, err := cmd.CombinedOutput()
-			_, statErr := os.Stat(filepath.Join(dir, "executed"))
-			if (err == nil) != (mode == "valid") || (statErr == nil) != (mode == "valid" || mode == "version") {
-				t.Fatalf("err=%v executed=%v: %s", err, statErr == nil, out)
+			_, ran := os.Stat(filepath.Join(dir, "executed"))
+			_, unexpected := os.Stat(filepath.Join(dir, "unexpected"))
+			tmp, _ := filepath.Glob(filepath.Join(dir, ".ssg.*"))
+			if (err == nil) != (mode == "valid") || (ran == nil) != (mode == "valid" || mode == "version") || !os.IsNotExist(unexpected) || len(tmp) > 0 {
+				t.Fatalf("err=%v executed=%v unexpected=%v temporary=%v: %s", err, ran == nil, unexpected == nil, tmp, out)
 			}
 		})
 	}

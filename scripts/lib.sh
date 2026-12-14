@@ -60,33 +60,24 @@ build_binary() {
   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${ver}" -o "$dest" ./cmd/serversecuritygo
 }
 
-# fetch_binary DEST TAG — проверить SHA-256 и происхождение до установки и запуска.
-fetch_binary() {
-  local dest="$1" tag="$2" arch tmp asset digest checksum
-  digest="$(git rev-parse --verify HEAD)" || die "Не удалось определить коммит сборки"
-  [[ "$digest" =~ ^[0-9a-f]{40}$ ]] || die "Некорректный идентификатор коммита"
-  command -v gh >/dev/null 2>&1 || die "Для проверки подписи нужен GitHub CLI (gh attestation verify) или Go ${GO_MIN_VERSION}+ для сборки."
+# fetch_binary DEST TAG — скачать сборку и сверить SHA-256 перед запуском.
+fetch_binary() (
+  set -euo pipefail
+  local dest="$1" tag="$2" arch asset checksum
   arch="$(detect_arch)"
   asset="${APP_NAME}-linux-${arch}"
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d "$(dirname "$dest")/.ssg.XXXXXXXX")" || die "Не удалось создать временный каталог для проверки сборки"
+  trap 'rm -rf -- "$tmp"' EXIT
   log "Загрузка ${asset} (${tag}) с GitHub Releases"
   curl -fsSL --max-time 300 -o "${tmp}/${asset}" "https://github.com/${REPO_SLUG}/releases/download/${tag}/${asset}" \
-    || { rm -rf "$tmp"; die "не удалось скачать ${asset} для ${tag}"; }
+    || die "не удалось скачать ${asset} для ${tag}"
   curl -fsSL --max-time 60 -o "${tmp}/SHA256SUMS" "https://github.com/${REPO_SLUG}/releases/download/${tag}/SHA256SUMS" \
-    || { rm -rf "$tmp"; die "не удалось скачать SHA256SUMS"; }
-  checksum="$(sha256sum "$tmp/$asset")" || { rm -rf "$tmp"; die "Не удалось вычислить SHA-256"; }
+    || die "не удалось скачать SHA256SUMS для ${tag}"
+  checksum="$(sha256sum "$tmp/$asset")" || die "Не удалось вычислить SHA-256"
   grep -Fxq "${checksum%% *}  $asset" "$tmp/SHA256SUMS" \
-    || { rm -rf "$tmp"; die "контрольная сумма ${asset} не совпадает — файл повреждён или подменён"; }
-  if ! curl -fsSL --max-time 60 -o "$tmp/provenance.json" "https://github.com/$REPO_SLUG/releases/download/$tag/provenance.json" ||
-    ! gh attestation verify "$tmp/$asset" --bundle "$tmp/provenance.json" --repo "$REPO_SLUG" \
-      --signer-workflow "$REPO_SLUG/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
-      --source-digest "$digest" --deny-self-hosted-runners; then
-    rm -rf "$tmp"
-    die "Не удалось подтвердить происхождение $asset для $tag"
-  fi
-  install -m 0755 "${tmp}/${asset}" "$dest"
-  rm -rf "$tmp"
-}
+    || die "контрольная сумма ${asset} не совпадает с SHA256SUMS"
+  install -m 0755 "$tmp/$asset" "$dest"
+)
 
 # obtain_binary DEST TAG — собрать (если есть Go) или скачать бинарник.
 # Для версии без релиза (ветка main) сборка обязательна.

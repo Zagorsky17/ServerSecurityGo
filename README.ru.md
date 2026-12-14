@@ -51,18 +51,20 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 Чтобы установить конкретную версию:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.0 bash
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.1 bash
 ```
 
 Что делает установщик:
 
 1. Клонирует репозиторий в `/opt/serversecuritygo`. Репозиторий публичный, deploy key не нужен.
-2. Собирает программу из исходников, если установлен Go 1.27.5 или новее. Для [готовой сборки](https://github.com/Zagorsky17/ServerSecurityGo/releases) нужен [GitHub CLI](https://cli.github.com/) с командой `gh attestation verify`. До запуска установщик сверяет SHA-256 и проверяет подписанные сведения о сборке, включая репозиторий, сценарий выпуска, тег и коммит. Если в релизе нет `provenance.json`, проверка завершится ошибкой.
+2. Если установлен Go 1.27.5 или новее, скрипт собирает программу из исходников. Иначе он скачивает [готовую сборку](https://github.com/Zagorsky17/ServerSecurityGo/releases) для Linux amd64 или arm64 и перед запуском сверяет её SHA-256 с файлом `SHA256SUMS` из того же релиза. Установка и обновление с v1.2.1 обходятся без GitHub CLI и входа в GitHub. Подпись сборки на сервере автоматически не проверяется.
 3. Создаёт `/opt/serversecuritygo/.env` из `.env.example` с правами `600`.
 4. Устанавливает необязательный `serversecuritygo.service` без включения и запуска службы.
 5. Создаёт ссылку `/usr/local/bin/serversecuritygo`, чтобы интерфейс открывался одной командой.
 
 Если нет `git` или `curl`, установщик ставит их через `apt-get`. Других изменений в системе нет, чужие каталоги в `/opt` он не трогает.
+
+Если установка v1.2.0 остановилась из-за отсутствия GitHub CLI, повторите первую команду без `SSG_VERSION`. Начиная с v1.2.1, установщик продолжит работу в чистой копии репозитория с пустым `bin`. Если найдёт настройки, бинарник или локальные изменения, он остановится. Для уже установленной программы используйте [обновление](#обновление-откат-удаление-логи).
 
 Где что лежит:
 
@@ -563,7 +565,7 @@ server {
 
 ```bash
 /opt/serversecuritygo/scripts/update.sh            # до последнего релиза
-/opt/serversecuritygo/scripts/update.sh v1.2.0     # до указанной версии
+/opt/serversecuritygo/scripts/update.sh v1.2.1     # до указанной версии
 /opt/serversecuritygo/scripts/rollback.sh          # вернуть версию до последнего обновления
 /opt/serversecuritygo/scripts/logs.sh              # журнал (последние 100 строк и слежение)
 /opt/serversecuritygo/scripts/logs.sh -p warning --since today

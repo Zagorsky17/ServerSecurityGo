@@ -51,18 +51,20 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 To install a specific version:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.0 bash
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.1 bash
 ```
 
 What the installer does:
 
 1. Clones the repository into `/opt/serversecuritygo`. The repository is public, so no deploy key is needed.
-2. Builds from source with Go 1.27.5 or later. Otherwise the installer needs [GitHub CLI](https://cli.github.com/) with `gh attestation verify`. It verifies SHA-256 and the signed provenance of the [release binary](https://github.com/Zagorsky17/ServerSecurityGo/releases) against the repository, release workflow, tag and checked-out commit before running it. Verification fails if `provenance.json` is missing.
+2. Builds from source if Go 1.27.5 or later is available. Otherwise it downloads the [release binary](https://github.com/Zagorsky17/ServerSecurityGo/releases) for Linux amd64 or arm64 and checks its SHA-256 against `SHA256SUMS` from the same release before execution. Starting with v1.2.1, installation and updates require no GitHub CLI or GitHub login. The installer does not verify the build signature on the server.
 3. Creates `/opt/serversecuritygo/.env` from `.env.example` with permissions `600`.
 4. Installs the optional `serversecuritygo.service` without enabling or starting it.
 5. Creates the link `/usr/local/bin/serversecuritygo`, so the interface opens with a single command.
 
 If `git` or `curl` is missing, the installer installs it with `apt-get`. It makes no other changes to the system and does not touch other directories in `/opt`.
+
+If v1.2.0 stopped because GitHub CLI was missing, rerun the first command without `SSG_VERSION`. Starting with v1.2.1, the installer can resume from a clean release checkout with an empty `bin` directory. It stops if it finds configuration files, a binary or local changes. For an existing installation, use `/opt/serversecuritygo/scripts/update.sh`.
 
 Where things live:
 
@@ -565,7 +567,7 @@ Update and rollback restart and health-check the service only if it was active b
 
 ```bash
 /opt/serversecuritygo/scripts/update.sh            # to the latest release
-/opt/serversecuritygo/scripts/update.sh v1.2.0     # to a specific version
+/opt/serversecuritygo/scripts/update.sh v1.2.1     # to a specific version
 /opt/serversecuritygo/scripts/rollback.sh          # return to the version before the last update
 /opt/serversecuritygo/scripts/logs.sh              # journal (last 100 lines, then follow)
 /opt/serversecuritygo/scripts/logs.sh -p warning --since today
