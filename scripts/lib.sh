@@ -60,33 +60,60 @@ build_binary() {
   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${ver}" -o "$dest" ./cmd/serversecuritygo
 }
 
+# Если в системе нет подходящего gh, используем проверенную временную копию.
+# При обновлении версии сверить обе суммы с архивами релиза cli/cli.
+prepare_verifier() {
+  local dir="$1" arch="$2" version=2.107.0 expected help archive
+  if help="$(gh attestation verify --help 2>/dev/null)" &&
+    [[ "$help" == *--source-digest* && "$help" == *--deny-self-hosted-runners* && "$help" == *--signer-workflow* && "$help" == *--source-ref* ]]; then
+    return 0
+  fi
+  case "$arch" in
+    amd64) expected="3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270" ;;
+    arm64) expected="2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f" ;;
+    *) die "Нет проверенной версии GitHub CLI для $arch" ;;
+  esac
+  archive="gh_${version}_linux_${arch}"
+  log "Для проверки подписи временно загружаю GitHub CLI $version ($arch)"
+  curl -fsSL --proto '=https' --max-time 180 --retry 2 -o "$dir/gh.tar.gz" \
+    "https://github.com/cli/cli/releases/download/v$version/$archive.tar.gz" ||
+    die "Не удалось загрузить GitHub CLI. Проверьте доступ к github.com и повторите установку."
+  printf '%s  %s\n' "$expected" "$dir/gh.tar.gz" | sha256sum -c - >/dev/null ||
+    die "Не совпадает SHA-256 архива GitHub CLI"
+  tar -xOzf "$dir/gh.tar.gz" "$archive/bin/gh" > "$dir/gh" || die "Не удалось распаковать GitHub CLI"
+  chmod 700 "$dir/gh"
+}
+
 # fetch_binary DEST TAG — проверить SHA-256 и происхождение до установки и запуска.
-fetch_binary() {
-  local dest="$1" tag="$2" arch tmp asset digest checksum
+fetch_binary() (
+  set -euo pipefail
+  local dest="$1" tag="$2" arch asset digest checksum verifier=gh
   digest="$(git rev-parse --verify HEAD)" || die "Не удалось определить коммит сборки"
   [[ "$digest" =~ ^[0-9a-f]{40}$ ]] || die "Некорректный идентификатор коммита"
-  command -v gh >/dev/null 2>&1 || die "Для проверки подписи нужен GitHub CLI (gh attestation verify) или Go ${GO_MIN_VERSION}+ для сборки."
   arch="$(detect_arch)"
   asset="${APP_NAME}-linux-${arch}"
-  tmp="$(mktemp -d)"
+  # В /tmp может быть запрещён запуск программ.
+  tmp="$(mktemp -d "$(dirname "$dest")/.ssg.XXXXXXXX")" || die "Не удалось создать временный каталог для проверки сборки"
+  trap 'rm -rf -- "$tmp"' EXIT
   log "Загрузка ${asset} (${tag}) с GitHub Releases"
   curl -fsSL --max-time 300 -o "${tmp}/${asset}" "https://github.com/${REPO_SLUG}/releases/download/${tag}/${asset}" \
-    || { rm -rf "$tmp"; die "не удалось скачать ${asset} для ${tag}"; }
+    || die "не удалось скачать ${asset} для ${tag}"
   curl -fsSL --max-time 60 -o "${tmp}/SHA256SUMS" "https://github.com/${REPO_SLUG}/releases/download/${tag}/SHA256SUMS" \
-    || { rm -rf "$tmp"; die "не удалось скачать SHA256SUMS"; }
-  checksum="$(sha256sum "$tmp/$asset")" || { rm -rf "$tmp"; die "Не удалось вычислить SHA-256"; }
+    || die "не удалось скачать SHA256SUMS для ${tag}"
+  checksum="$(sha256sum "$tmp/$asset")" || die "Не удалось вычислить SHA-256"
   grep -Fxq "${checksum%% *}  $asset" "$tmp/SHA256SUMS" \
-    || { rm -rf "$tmp"; die "контрольная сумма ${asset} не совпадает — файл повреждён или подменён"; }
-  if ! curl -fsSL --max-time 60 -o "$tmp/provenance.json" "https://github.com/$REPO_SLUG/releases/download/$tag/provenance.json" ||
-    ! gh attestation verify "$tmp/$asset" --bundle "$tmp/provenance.json" --repo "$REPO_SLUG" \
-      --signer-workflow "$REPO_SLUG/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
-      --source-digest "$digest" --deny-self-hosted-runners; then
-    rm -rf "$tmp"
+    || die "контрольная сумма ${asset} не совпадает — файл повреждён или подменён"
+  curl -fsSL --max-time 60 -o "$tmp/provenance.json" "https://github.com/$REPO_SLUG/releases/download/$tag/provenance.json" ||
+    die "Не удалось скачать provenance.json для $tag"
+  export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+  prepare_verifier "$tmp" "$arch"
+  if [ -x "$tmp/gh" ]; then verifier="$tmp/gh"; fi
+  "$verifier" attestation verify "$tmp/$asset" --bundle "$tmp/provenance.json" --repo "$REPO_SLUG" \
+    --signer-workflow "$REPO_SLUG/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
+    --source-digest "$digest" --deny-self-hosted-runners ||
     die "Не удалось подтвердить происхождение $asset для $tag"
-  fi
-  install -m 0755 "${tmp}/${asset}" "$dest"
-  rm -rf "$tmp"
-}
+  install -m 0755 "$tmp/$asset" "$dest"
+)
 
 # obtain_binary DEST TAG — собрать (если есть Go) или скачать бинарник.
 # Для версии без релиза (ветка main) сборка обязательна.

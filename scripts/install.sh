@@ -4,7 +4,7 @@
 # Запуск прямо из GitHub:
 #   curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | sudo bash
 # Конкретная версия:
-#   curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | sudo SSG_VERSION=v0.1.0 bash
+#   curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | sudo SSG_VERSION=v1.2.1 bash
 #
 # Что делает скрипт:
 #   1. клонирует репозиторий в /opt/serversecuritygo (публичный, ключ не нужен);
@@ -24,11 +24,30 @@ REPO_SLUG="Zagorsky17/ServerSecurityGo"
 die() { printf '\033[1;31mОшибка:\033[0m %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "запустите от root: curl ... | sudo bash"
 
-if [ -e "$APP_DIR" ]; then
-  if [ -d "$APP_DIR/.git" ]; then
+# У v1.2.0 после ошибки проверки оставался клон с пустым bin.
+# Возобновляем только чистый клон релиза без конфигурации и бинарника.
+unfinished_install() {
+  local changes file
+  [[ -O "$APP_DIR" && ! -L "$APP_DIR" && -d "$APP_DIR/.git" && -O "$APP_DIR/.git" && ! -L "$APP_DIR/.git" &&
+    -d "$APP_DIR/bin" && -O "$APP_DIR/bin" && ! -L "$APP_DIR/bin" ]] || return 1
+  for file in .env allowlist.json bin/serversecuritygo; do
+    [[ ! -e "$APP_DIR/$file" && ! -L "$APP_DIR/$file" ]] || return 1
+  done
+  [[ "$(git -C "$APP_DIR" remote get-url origin)" == "$REPO_URL" ]] || return 1
+  git -C "$APP_DIR" describe --tags --exact-match --match 'v[0-9]*' HEAD >/dev/null 2>&1 || return 1
+  changes="$(git -C "$APP_DIR" status --porcelain --ignored --untracked-files=all)" || return 1
+  [[ -z "$changes" ]]
+}
+
+resume=false
+if [ -e "$APP_DIR" ] || [ -L "$APP_DIR" ]; then
+  if unfinished_install; then
+    resume=true
+  elif [ -f "$APP_DIR/bin/serversecuritygo" ]; then
     die "$APP_DIR уже существует. Для обновления: $APP_DIR/scripts/update.sh"
+  else
+    die "$APP_DIR уже существует. Чтобы сохранить данные, установка остановлена. Проверьте содержимое каталога."
   fi
-  die "$APP_DIR уже существует и это не установка ServerSecurityGo — разберитесь вручную"
 fi
 
 . /etc/os-release 2>/dev/null || true
@@ -52,11 +71,14 @@ if [ -z "$TAG" ]; then
     | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | sed -n '1p' || true)"
 fi
 
-printf '==> Клонирование %s в %s (%s)\n' "$REPO_URL" "$APP_DIR" "${TAG:-main}"
-if [ -n "$TAG" ]; then
-  git -c advice.detachedHead=false clone -q --branch "$TAG" "$REPO_URL" "$APP_DIR"
+if [ "$resume" = true ]; then
+  [ -n "$TAG" ] || die "Не удалось определить последний релиз. Повторите команду или укажите SSG_VERSION."
+  printf '==> Продолжаю прерванную установку в %s (%s)\n' "$APP_DIR" "$TAG"
+  git -C "$APP_DIR" fetch -q origin "refs/tags/$TAG:refs/tags/$TAG"
+  git -C "$APP_DIR" checkout -q --detach --no-overwrite-ignore "refs/tags/$TAG"
 else
-  git clone -q "$REPO_URL" "$APP_DIR"
+  printf '==> Клонирование %s в %s (%s)\n' "$REPO_URL" "$APP_DIR" "${TAG:-main}"
+  git -c advice.detachedHead=false clone -q --branch "${TAG:-main}" "$REPO_URL" "$APP_DIR"
 fi
 
 cd "$APP_DIR"

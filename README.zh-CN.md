@@ -51,18 +51,20 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 安装指定版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.0 bash
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.1 bash
 ```
 
 安装脚本会执行以下操作：
 
 1. 将仓库克隆到 `/opt/serversecuritygo`。仓库是公开的，不需要 deploy key。
-2. 如果已安装 Go 1.27.5 或更高版本，则从源码构建。使用[预编译版本](https://github.com/Zagorsky17/ServerSecurityGo/releases)需要支持 `gh attestation verify` 的 [GitHub CLI](https://cli.github.com/)。运行前，安装程序会校验 SHA-256 和签名的构建来源，核对仓库、发布工作流、标签及签出的提交。缺少 `provenance.json` 时验证失败。
+2. 如果已安装 Go 1.27.5 或更高版本，则从源码构建。否则下载 Linux amd64 或 arm64 的[预编译版本](https://github.com/Zagorsky17/ServerSecurityGo/releases)，运行前校验 SHA-256，并使用 `gh attestation verify` 和 `provenance.json` 验证签名。仓库、发布工作流、标签和提交必须匹配。如果缺少兼容的 [GitHub CLI](https://cli.github.com/)，脚本会临时下载该工具，用脚本中固定的 SHA-256 校验压缩包，并在退出时删除临时文件。无需登录 GitHub。
 3. 根据 `.env.example` 创建 `/opt/serversecuritygo/.env`，权限为 `600`。
 4. 安装可选的 `serversecuritygo.service`，但不启用或启动服务。
 5. 创建链接 `/usr/local/bin/serversecuritygo`，这样一条命令即可打开界面。
 
 如果缺少 `git` 或 `curl`，安装脚本会用 `apt-get` 安装它们。除此之外，它不会对系统做任何修改，也不会触碰 `/opt` 中的其他目录。
+
+如果安装 v1.2.0 时因缺少 GitHub CLI 而中断，请重新运行第一条命令，不要指定 `SSG_VERSION`。从 v1.2.1 起，安装脚本可在未修改且 `bin` 目录为空的发布版本仓库中继续安装。如果发现配置文件、程序文件或本地修改，脚本会停止。对于已安装的程序，请运行 `/opt/serversecuritygo/scripts/update.sh`。
 
 文件位置：
 
@@ -565,7 +567,7 @@ server {
 
 ```bash
 /opt/serversecuritygo/scripts/update.sh            # 更新到最新发布版
-/opt/serversecuritygo/scripts/update.sh v1.2.0     # 更新到指定版本
+/opt/serversecuritygo/scripts/update.sh v1.2.1     # 更新到指定版本
 /opt/serversecuritygo/scripts/rollback.sh          # 回到上次更新之前的版本
 /opt/serversecuritygo/scripts/logs.sh              # 日志（最后 100 行，然后持续跟踪）
 /opt/serversecuritygo/scripts/logs.sh -p warning --since today
