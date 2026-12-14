@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 安装脚本会执行以下操作：
 
 1. 将仓库克隆到 `/opt/serversecuritygo`。仓库是公开的，不需要 deploy key。
-2. 如果已安装 Go 1.27.5 或更高版本，则从源码构建。否则下载 Linux amd64 或 arm64 的[预编译版本](https://github.com/Zagorsky17/ServerSecurityGo/releases)，运行前校验 SHA-256，并使用 `gh attestation verify` 和 `provenance.json` 验证签名。仓库、发布工作流、标签和提交必须匹配。如果缺少兼容的 [GitHub CLI](https://cli.github.com/)，脚本会临时下载该工具，用脚本中固定的 SHA-256 校验压缩包，并在退出时删除临时文件。无需登录 GitHub。
+2. 如果已安装 Go 1.27.5 或更高版本，则从源码构建。否则下载 Linux amd64 或 arm64 的[预编译版本](https://github.com/Zagorsky17/ServerSecurityGo/releases)，运行前将其 SHA-256 与同一版本的 `SHA256SUMS` 文件进行比对。从 v1.2.1 起，安装和更新无需 GitHub CLI，也无需登录 GitHub。安装程序不会在服务器上自动验证构建签名。
 3. 根据 `.env.example` 创建 `/opt/serversecuritygo/.env`，权限为 `600`。
 4. 安装可选的 `serversecuritygo.service`，但不启用或启动服务。
 5. 创建链接 `/usr/local/bin/serversecuritygo`，这样一条命令即可打开界面。

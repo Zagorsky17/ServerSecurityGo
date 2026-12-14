@@ -325,12 +325,12 @@ BIN
 	}
 }
 
-func TestReleaseVerificationBeforeExecution(t *testing.T) {
+func TestReleaseDownloadWithoutGitHubCLI(t *testing.T) {
 	lib, err := filepath.Abs("../../scripts/lib.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"valid", "checksum", "signature", "commit", "version", "missing", "no-cli", "old-cli", "bad-archive", "offline", "bad-proof"} {
+	for _, mode := range []string{"valid", "checksum", "version", "missing", "offline"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			cmd := exec.Command("bash", "-c", `
@@ -339,59 +339,30 @@ func TestReleaseVerificationBeforeExecution(t *testing.T) {
  cd "$TMPDIR"
  have_go(){ return 1; }
  detect_arch(){ echo amd64; }
- git(){ [[ "$MODE" != commit ]] && printf '%040d\n' 1; }
+ gh(){ touch unexpected; exit 9; }
  curl(){
-  if [[ "${!#}" == https://github.com/cli/cli/releases/* ]]; then
-    [[ "$MODE" != offline ]] || return 1
-    while [[ "$1" != -o ]]; do shift; done
-    local name="${!#}"
-    name="${name##*/}"
-    mkdir -p "${name%.tar.gz}/bin"
-    printf '%s\n' '#!/bin/sh' 'touch verified' '[ "$MODE" != bad-proof ]' >"${name%.tar.gz}/bin/gh"
-    tar -czf "$2" "${name%.tar.gz}/bin/gh"
-    return
-  fi
-  local path="$5"
-  case "$path" in
-    */SHA256SUMS)
+  local path="$5" url="$6" ver=v1
+  if [[ "$MODE" == version ]]; then ver=v2; fi
+  case "$url" in
+    "https://github.com/$REPO_SLUG/releases/download/v1/serversecuritygo-linux-amd64")
+      [[ "$MODE" != offline ]] || return 1
+      printf '%s\n' '#!/bin/sh' 'touch executed' "echo \"serversecuritygo $ver (test)\"" > "$path" ;;
+    "https://github.com/$REPO_SLUG/releases/download/v1/SHA256SUMS")
+      [[ "$MODE" != missing ]] || return 1
       (cd "$(dirname "$path")" && sha256sum serversecuritygo-linux-amd64 > SHA256SUMS)
       if [[ "$MODE" == checksum ]]; then echo invalid >> "$(dirname "$path")/serversecuritygo-linux-amd64"; fi ;;
-    */provenance.json)
-      [[ "$MODE" != missing ]] || return 1
-      echo '{}' > "$path" ;;
-    *) printf '%s\n' '#!/bin/sh' 'touch executed' 'echo "serversecuritygo v1 (test)"' > "$path" ;;
+    *) touch unexpected; exit 9 ;;
   esac
  }
- gh(){
-  case "$MODE" in
-   no-cli|bad-archive|offline|bad-proof) return 127 ;;
-   old-cli) echo "attestation verify --bundle"; return 0 ;;
-  esac
-  if [[ "$*" == "attestation verify --help" ]]; then echo "--source-digest --deny-self-hosted-runners --signer-workflow --source-ref"; return; fi
-  [[ "$*" == "attestation verify "* && "$*" == *" --bundle "*" --repo $REPO_SLUG --signer-workflow $REPO_SLUG/.github/workflows/release.yml --source-ref refs/tags/$TAG --source-digest 0000000000000000000000000000000000000001 --deny-self-hosted-runners" && "$MODE" != signature ]]
- }
- sha256sum(){
-  if [[ "$1" == -c && "$MODE" != bad-archive ]]; then
-   grep -Eq '^[0-9a-f]{64}  .*/gh.tar.gz$'
-  else
-   command sha256sum "$@"
-  fi
- }
- TAG=v1
- if [[ "$MODE" == version ]]; then TAG=v2; fi
- obtain_binary "$TMPDIR/new" "$TAG"
+ obtain_binary "$TMPDIR/new" v1
  `, "test", lib)
 			cmd.Env = append(os.Environ(), "MODE="+mode, "PATH="+shellEnv(t), "TMPDIR="+dir)
 			out, err := cmd.CombinedOutput()
-			_, statErr := os.Stat(filepath.Join(dir, "executed"))
-			ok := mode == "valid" || mode == "no-cli" || mode == "old-cli"
-			_, verifyErr := os.Stat(filepath.Join(dir, "verified"))
+			_, ran := os.Stat(filepath.Join(dir, "executed"))
+			_, unexpected := os.Stat(filepath.Join(dir, "unexpected"))
 			tmp, _ := filepath.Glob(filepath.Join(dir, ".ssg.*"))
-			if len(tmp) > 0 || (verifyErr == nil) != (mode == "no-cli" || mode == "old-cli" || mode == "bad-proof") {
-				t.Fatalf("verifier %v temporary files %v: %s", verifyErr, tmp, out)
-			}
-			if (err == nil) != ok || (statErr == nil) != (ok || mode == "version") {
-				t.Fatalf("err=%v executed=%v: %s", err, statErr == nil, out)
+			if (err == nil) != (mode == "valid") || (ran == nil) != (mode == "valid" || mode == "version") || !os.IsNotExist(unexpected) || len(tmp) > 0 {
+				t.Fatalf("err=%v executed=%v unexpected=%v temporary=%v: %s", err, ran == nil, unexpected == nil, tmp, out)
 			}
 		})
 	}

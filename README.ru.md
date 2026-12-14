@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 Что делает установщик:
 
 1. Клонирует репозиторий в `/opt/serversecuritygo`. Репозиторий публичный, deploy key не нужен.
-2. При наличии Go 1.27.5 или новее собирает программу из исходников. Иначе скачивает [готовую сборку](https://github.com/Zagorsky17/ServerSecurityGo/releases) для Linux amd64 или arm64. Перед запуском сверяет SHA-256 и проверяет подпись из `provenance.json` командой `gh attestation verify`. Репозиторий, сценарий выпуска, тег и коммит должны совпасть. Если подходящего [GitHub CLI](https://cli.github.com/) нет, скрипт временно скачивает его, сверяет SHA-256 архива с суммой из скрипта и удаляет временные файлы при выходе. Вход в GitHub не требуется.
+2. Если установлен Go 1.27.5 или новее, скрипт собирает программу из исходников. Иначе он скачивает [готовую сборку](https://github.com/Zagorsky17/ServerSecurityGo/releases) для Linux amd64 или arm64 и перед запуском сверяет её SHA-256 с файлом `SHA256SUMS` из того же релиза. Установка и обновление с v1.2.1 обходятся без GitHub CLI и входа в GitHub. Подпись сборки на сервере автоматически не проверяется.
 3. Создаёт `/opt/serversecuritygo/.env` из `.env.example` с правами `600`.
 4. Устанавливает необязательный `serversecuritygo.service` без включения и запуска службы.
 5. Создаёт ссылку `/usr/local/bin/serversecuritygo`, чтобы интерфейс открывался одной командой.

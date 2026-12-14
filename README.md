@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 What the installer does:
 
 1. Clones the repository into `/opt/serversecuritygo`. The repository is public, so no deploy key is needed.
-2. Builds from source with Go 1.27.5 or later if available. Otherwise it downloads the [release binary](https://github.com/Zagorsky17/ServerSecurityGo/releases) for Linux amd64 or arm64, checks SHA-256 and runs `gh attestation verify` with `provenance.json` before execution. The repository, release workflow, tag and commit must match. If a compatible [GitHub CLI](https://cli.github.com/) is unavailable, the script downloads a temporary copy, checks the archive against the SHA-256 digest pinned in the script and removes the temporary files on exit. No GitHub login is required.
+2. Builds from source if Go 1.27.5 or later is available. Otherwise it downloads the [release binary](https://github.com/Zagorsky17/ServerSecurityGo/releases) for Linux amd64 or arm64 and checks its SHA-256 against `SHA256SUMS` from the same release before execution. Starting with v1.2.1, installation and updates require no GitHub CLI or GitHub login. The installer does not verify the build signature on the server.
 3. Creates `/opt/serversecuritygo/.env` from `.env.example` with permissions `600`.
 4. Installs the optional `serversecuritygo.service` without enabling or starting it.
 5. Creates the link `/usr/local/bin/serversecuritygo`, so the interface opens with a single command.
