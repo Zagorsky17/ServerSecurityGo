@@ -288,13 +288,13 @@ sshd 配置的解析方式与 sshd 本身一致：`Include` 就地展开，每�
 
 | ID | 等级 | 条件 |
 |---|---|---|
-| `steal_high` | LOW | steal 高于 `SSG_STEAL_THRESHOLD`（10 %）并持续超过 10 分钟：主机商超售资源 |
+| `steal_high` | LOW | 虚拟机 steal 超过 `SSG_STEAL_THRESHOLD`（默认 10%）至少 10 分钟 |
 | `disk_almost_full` | MEDIUM | 分区或其 inode 占用超过 `SSG_DISK_FULL_THRESHOLD`（90 %）：磁盘写满后日志停止写入，排查入侵将无据可依 |
 | `load_high` | INFO | 平均负载超过每核 2 并持续超过 15 分钟 |
-| `memory_pressure` | INFO | 内存 PSI 高于 10 %，或 swap 在 10 分钟内增长超过 64 MB |
+| `memory_pressure` | INFO | 内存 PSI 超过 10% 或过去 10 分钟内交换空间用量至少增加 64 MiB，该条件持续一分钟 |
 | `oom_recent` | LOW | `/proc/vmstat` 中的 `oom_kill` 计数增加：内核内存不足并杀掉了进程 |
 
-发现只在条件持续（10–15 分钟）后出现，一旦条件消失立即撤销：单个尖峰不算告警。因此一次性的 `serversecuritygo scan` 只能看到其中的 `disk_almost_full`：其余发现需要持续采集指标的常驻服务。
+磁盘空间或 inode 超过阈值时会立即报告。高 steal 需要持续 10 分钟，高负载需要持续 15 分钟，内存压力需要持续 1 分钟。OOM 终止计数增加后，提示保留一小时。单次 `scan` 没有先前读数，因此这组指标中只有 `disk_almost_full` 可能出现。
 
 ### 网络负载与 DDoS 迹象
 
@@ -469,9 +469,9 @@ Docker 检查读取 `config.v2.json` 与 `hostconfig.json`，支持自定义 `da
 | GitHub Actions `ubuntu-latest` | 全部测试、以 root 运行的真实 `/proc` 测试、对运行器的一次性扫描、shellcheck |
 | macOS | 基于伪造 `/proc` 的测试、演示模式、Chrome 中的 Web 面板 |
 
-本程序尚未在 Debian 上运行过。它只依赖标准的 `/proc` 和 systemd 接口，但 Debian 上的测试尚待进行。新版本启动失败时 `update.sh` 的自动回滚尚未单独复现过。手动 `rollback.sh` 已经验证。
+已在使用独立 PID 命名空间的 Debian 12 arm64 容器内运行快速终端会话和 `scan --full`。尚未在独立 Debian 主机上验证 systemd 安装及启动失败时的自动回滚。此前已验证手动回滚。
 
-测试服务器上的负载（约 120 个进程）：一次扫描约 60 毫秒，服务占用约 12 MB 内存。
+表中的 VPS 测试针对早期版本。请打开扫描器分区，在实际负载下比较 CPU、RSS 和任务耗时。快速模式与完整扫描执行的检查不同。
 
 ## 配置
 
@@ -499,7 +499,7 @@ Docker 检查读取 `config.v2.json` 与 `hostconfig.json`，支持自定义 `da
 | `SSG_METRICS_INTERVAL` | `5s` | 指标采集周期（最小 `1s`） |
 | `SSG_METRICS_RETENTION` | `720h` | 15 分钟聚合指标的保留时长 |
 | `SSG_STEAL_THRESHOLD` | `10` | `steal_high` 发现的 steal 阈值（%） |
-| `SSG_DISK_FULL_THRESHOLD` | `90` | `disk_almost_full` 的分区占用阈值（%） |
+| `SSG_DISK_FULL_THRESHOLD` | `90` | 已用空间或 inode 百分比，严格超过阈值时警告 |
 | `SSG_NET_CONN_PER_IP` | `200` | `net_conn_flood_ip` 的单地址连接数 |
 | `SSG_NET_SURGE_FACTOR` | `5` | 超过常态多少倍算作激增 |
 | `SSG_NET_TRUSTED_NETS` | — | 受信网络（CDN、代理）：不计为洪流来源 |
@@ -727,7 +727,7 @@ allowlist.example.json    白名单示例
 .github/workflows/        CI 和发布
 ```
 
-API（JSON，用于自动化；文本字段的格式见[语言](#语言)）：`GET /api/status`、`/api/processes`、`/api/process/{key}`、`/api/tree`、`/api/connections`、`/api/exposure`、`/api/audit`、`/api/fail2ban`、`/api/metrics?range=1h|24h|30d`、`/api/netload`、`/api/events?limit=N`、`/api/system`、`POST /api/rescan` 和 `POST /api/audit/run`（需带上来自 `/api/status` 的 `X-CSRF-Token` 请求头）、`GET /healthz`。
+API（JSON，用于自动化；文本字段的格式见[语言](#语言)）：`GET /api/status`、`/api/processes`、`/api/process/{key}`、`/api/tree`、`/api/connections`、`/api/exposure`、`/api/audit`、`/api/fail2ban`、`/api/metrics?range=1h|24h|30d`、`/api/netload`、`/api/events?limit=N`、`/api/system`、`/api/ufw`、`/api/logins`、`/api/timeline`、`/api/changes`、`/api/learning`、`POST /api/rescan` 和 `POST /api/audit/run`（需带上来自 `/api/status` 的 `X-CSRF-Token` 请求头）、`GET /healthz`。
 
 ## 安全
 

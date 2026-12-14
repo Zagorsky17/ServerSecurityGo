@@ -288,13 +288,13 @@ Metrics **do not affect** process risk: an overloaded server is a question of VP
 
 | ID | Level | When |
 |---|---|---|
-| `steal_high` | LOW | steal above `SSG_STEAL_THRESHOLD` (10%) for more than 10 minutes: the provider oversold its resources |
+| `steal_high` | LOW | VM steal above `SSG_STEAL_THRESHOLD` (10% by default) for at least 10 minutes |
 | `disk_almost_full` | MEDIUM | a partition or its inodes are more than `SSG_DISK_FULL_THRESHOLD` (90%) full: on a full disk logs stop being written, leaving nothing to investigate a break-in with |
 | `load_high` | INFO | load average above two per core for more than 15 minutes |
-| `memory_pressure` | INFO | memory PSI above 10% or swap grew by more than 64 MB in 10 minutes |
+| `memory_pressure` | INFO | memory PSI above 10% or swap usage up by at least 64 MiB in 10 minutes, sustained for one minute |
 | `oom_recent` | LOW | the `oom_kill` counter in `/proc/vmstat` has grown: the kernel ran out of memory and killed a process |
 
-A finding appears only after the condition holds (10–15 minutes) and is cleared as soon as it is gone: a single spike is not an alarm. That is why a one-off `serversecuritygo scan` reports only `disk_almost_full` out of these: the rest need the running service that samples metrics continuously.
+Disk or inode usage above the threshold is reported immediately. High steal must persist for 10 minutes, high load for 15 minutes and memory pressure for 1 minute. A rise in the OOM kill counter stays visible for an hour. A one-off `scan` has no previous readings, so only `disk_almost_full` can appear from this group.
 
 ### Network load and signs of a DDoS
 
@@ -469,9 +469,9 @@ This is a heuristic tool for initial triage, not an antivirus or an EDR.
 | GitHub Actions `ubuntu-latest` | all tests, the real `/proc` test as root, a one-off scan of the runner, shellcheck |
 | macOS | tests on a fake `/proc`, demo mode, the web dashboard in Chrome |
 
-The application has not yet been run on Debian. It relies only on standard `/proc` and systemd interfaces, but Debian testing is still pending. Automatic rollback in `update.sh` when a new version fails to start has not been reproduced separately. Manual `rollback.sh` has been verified.
+The quick terminal session and `scan --full` ran in a Debian 12 arm64 container with an isolated PID namespace. A complete Debian host installation with systemd and automatic rollback after startup failure remain unverified. Manual rollback was tested previously.
 
-Load on the test server (about 120 processes): a scan takes about 60 ms, and the service uses about 12 MB of memory.
+The VPS observations above cover earlier versions. For the current installation, open **Scanner** and compare CPU, RSS and task times under your own workload. Quick mode and full scans run different checks.
 
 ## Configuration
 
@@ -499,7 +499,7 @@ All variables are listed with detailed comments (in Russian) in [`.env.example`]
 | `SSG_METRICS_INTERVAL` | `5s` | metrics sampling period (minimum `1s`) |
 | `SSG_METRICS_RETENTION` | `720h` | how long 15-minute metric aggregates are kept |
 | `SSG_STEAL_THRESHOLD` | `10` | steal threshold, %, for the `steal_high` finding |
-| `SSG_DISK_FULL_THRESHOLD` | `90` | partition usage threshold, %, for `disk_almost_full` |
+| `SSG_DISK_FULL_THRESHOLD` | `90` | used space or inodes, % (strictly above) |
 | `SSG_NET_CONN_PER_IP` | `200` | connections from one address for `net_conn_flood_ip` |
 | `SSG_NET_SURGE_FACTOR` | `5` | how many times the usual counts as a surge |
 | `SSG_NET_TRUSTED_NETS` | — | trusted networks (CDN, proxy): never counted as flood sources |
@@ -727,7 +727,7 @@ allowlist.example.json    allowlist example
 .github/workflows/        CI and releases
 ```
 
-API (JSON, for automation; text fields are described in [Language](#language)): `GET /api/status`, `/api/processes`, `/api/process/{key}`, `/api/tree`, `/api/connections`, `/api/exposure`, `/api/audit`, `/api/fail2ban`, `/api/metrics?range=1h|24h|30d`, `/api/netload`, `/api/events?limit=N`, `/api/system`, `POST /api/rescan` and `POST /api/audit/run` (with the `X-CSRF-Token` header from `/api/status`), `GET /healthz`.
+API (JSON, for automation; text fields are described in [Language](#language)): `GET /api/status`, `/api/processes`, `/api/process/{key}`, `/api/tree`, `/api/connections`, `/api/exposure`, `/api/audit`, `/api/fail2ban`, `/api/metrics?range=1h|24h|30d`, `/api/netload`, `/api/events?limit=N`, `/api/system`, `/api/ufw`, `/api/logins`, `/api/timeline`, `/api/changes`, `/api/learning`, `POST /api/rescan` and `POST /api/audit/run` (with the `X-CSRF-Token` header from `/api/status`), `GET /healthz`.
 
 ## Security
 
