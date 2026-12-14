@@ -60,6 +60,7 @@ type RecentReport struct {
 	Incomplete bool         `json:"incomplete"`
 }
 type TimelineEvent struct {
+	ProcessKey     string    `json:"processKey,omitempty"`
 	Time           time.Time `json:"time"`
 	Kind           string    `json:"kind"`
 	Source         string    `json:"source"`

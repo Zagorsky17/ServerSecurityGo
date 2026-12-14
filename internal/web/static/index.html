@@ -34,11 +34,25 @@
   </div>
 </header>
 
-<div id="banner" class="banner hidden"></div>
+<div id="banner" class="banner hidden" role="status">
+  <strong id="freshness"></strong>
+  <details id="limits"><summary id="limits-title"></summary><ul id="limits-list"></ul></details>
+</div>
 
-<section class="summary" id="summary"></section>
+<nav id="sections" class="sections">
+  <button data-i18n="tui.section.overview">Обзор</button>
+  <button data-i18n="tui.panel.procs">Процессы</button>
+  <button data-i18n="tui.panel.net">Сеть</button>
+  <button data-i18n="tui.section.security">Безопасность</button>
+  <button id="resources" data-i18n="tui.section.resources">Ресурсы</button>
+  <button data-i18n="web.tab.history">История</button>
+  <button data-i18n="tui.section.scanner">Сканер</button>
+</nav>
+<div id="attention" class="summary"></div>
 
 <nav class="tabs" role="tablist">
+  <button role="tab" data-tab="overview" data-i18n="tui.section.overview">Обзор</button>
+  <button role="tab" data-tab="scanner" data-i18n="tui.section.scanner">Сканер</button>
   <button role="tab" data-tab="suspicious" class="active"><span data-i18n="web.tab.suspicious">Подозрительные</span> <span class="badge" id="cnt-suspicious">0</span></button>
   <button role="tab" data-tab="all"><span data-i18n="web.tab.all">Все процессы</span> <span class="badge" id="cnt-all">0</span></button>
   <button role="tab" data-tab="tree" data-i18n="web.tab.tree">Дерево</button>
@@ -61,6 +75,31 @@
 </nav>
 
 <main>
+  <div class="filters view-controls">
+    <label><span data-i18n="tui.mode">Вид</span>
+      <select id="density">
+        <option value="0" data-i18n="tui.mode.short">Кратко</option>
+        <option value="1" selected data-i18n="tui.mode.normal">Обычно</option>
+        <option value="2" data-i18n="tui.mode.full">Подробно</option>
+      </select>
+    </label>
+    <label id="profile-label"><span data-i18n="tui.profile">Профиль</span> <select id="profile"></select></label>
+    <span id="filter-mark" class="hidden" data-i18n="tui.dashboard.filter">Фильтр включён</span>
+    <span id="process-exit" role="status"></span>
+  </div>
+  <section id="tab-overview" class="tab">
+    <h2 data-i18n="tui.dashboard">Состояние сервера</h2>
+    <div id="dashboard" class="dashboard"></div>
+    <div id="typical" class="dashboard"></div>
+    <section class="summary" id="summary"></section>
+  </section>
+  <section id="tab-scanner" class="tab">
+    <h2 data-i18n="tui.section.scanner">Сканер</h2>
+    <div id="scanner-info"></div>
+    <div id="task-info" class="dashboard"></div>
+    <h3 data-i18n="tui.source.checked">Время проверки источников</h3>
+    <div id="source-info"></div>
+  </section>
   <!-- Фильтры процессов: общие для вкладок «Подозрительные» и «Все процессы». -->
   <form class="filters" id="proc-filters" autocomplete="off">
     <input type="search" id="f-q" placeholder="Поиск по всему (имя, путь, команда, признаки)" data-i18n-placeholder="web.f.q">
@@ -146,6 +185,8 @@
         <option value="fail" data-i18n="audit.status.fail">опасно</option>
         <option value="warn" data-i18n="audit.status.warn">требует внимания</option>
         <option value="info" data-i18n="audit.status.info">совет</option>
+        <option value="unknown" data-i18n="audit.status.unknown">Нет данных</option>
+        <option value="n/a" data-i18n="audit.status.na">Не применимо</option>
         <option value="pass" data-i18n="audit.status.pass">в порядке</option>
       </select>
       <select id="a-group">
@@ -223,7 +264,7 @@
   </section>
 <section id="tab-learning" class="tab"><div id="learning-content"></div></section>
 <section id="tab-changes" class="tab"><div id="changes-content"></div></section>
-<section id="tab-timeline" class="tab"><div id="timeline-notes"></div><table id="t-timeline"></table></section>
+<section id="tab-timeline" class="tab"><div id="timeline-notes"></div><div class="table-wrap"><table id="t-timeline"></table></div></section>
 <section id="tab-history" class="tab">
     <form class="filters" id="hist-filters" autocomplete="off">
       <input type="search" id="h-q" placeholder="PID, имя, подробности" data-i18n-placeholder="web.hist.q">
@@ -260,12 +301,13 @@
       </select>
     </form>
     <div class="grid2">
-      <div class="card"><h3 data-i18n="web.metrics.chart_cpu">Процессор и steal</h3><div id="m-chart-cpu" class="chart" role="img"></div></div>
-      <div class="card"><h3 data-i18n="web.metrics.chart_load">Средняя нагрузка</h3><div id="m-chart-load" class="chart" role="img"></div></div>
-      <div class="card"><h3 data-i18n="web.metrics.chart_mem">Память и swap</h3><div id="m-chart-mem" class="chart" role="img"></div></div>
-      <div class="card"><h3 data-i18n="web.metrics.chart_disk">Диски</h3><div id="m-chart-disk" class="chart" role="img"></div></div>
-      <div class="card"><h3 data-i18n="web.metrics.chart_net">Сеть</h3><div id="m-chart-net" class="chart" role="img"></div></div>
-      <div class="card" id="m-card-psi"><h3 data-i18n="web.metrics.chart_psi">Давление (PSI)</h3><div id="m-chart-psi" class="chart" role="img"></div></div>
+      <div class="card"><h3 data-i18n="web.metrics.chart_cpu">Процессор и steal</h3><div id="m-chart-cpu" class="chart"></div></div>
+      <div class="card"><h3 data-i18n="web.metrics.chart_load">Средняя нагрузка</h3><div id="m-chart-load" class="chart"></div></div>
+      <div class="card"><h3 data-i18n="web.metrics.chart_mem">Память и swap</h3><div id="m-chart-mem" class="chart"></div></div>
+      <div class="card"><h3 data-i18n="web.metrics.chart_disk">Диски</h3><div id="m-chart-disk" class="chart"></div></div>
+      <div class="card"><h3 data-i18n="tui.m.disk_busy">Загрузка диска, %</h3><div id="m-chart-busy" class="chart"></div></div>
+      <div class="card"><h3 data-i18n="web.metrics.chart_net">Сеть</h3><div id="m-chart-net" class="chart"></div></div>
+      <div class="card" id="m-card-psi"><h3 data-i18n="web.metrics.chart_psi">Давление (PSI)</h3><div id="m-chart-psi" class="chart"></div></div>
     </div>
     <h3 data-i18n="web.metrics.now">Сейчас</h3>
     <div class="table-wrap"><table id="t-metrics"></table></div>
@@ -303,7 +345,7 @@
     <p class="hint" data-i18n="web.sys.hint">cron, systemd, rc.local, профили shell, /etc/ld.so.preload, authorized_keys. Только чтение; ключи SSH и секреты не показываются.</p>
     <div id="sys-group-nav"></div>
     <p id="sys-overview"></p>
-    <label><input type="checkbox" id="sys-all"><span data-i18n="web.overview.all">Показать все результаты, включая INFO</span></label>
+    <label><input type="checkbox" id="sys-all"><span data-i18n="web.overview.all">Показать все результаты, включая LOW и INFO</span></label>
     <div class="table-wrap"><table id="t-system"></table></div>
   </section>
 </main>

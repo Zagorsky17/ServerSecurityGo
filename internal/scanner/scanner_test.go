@@ -447,3 +447,30 @@ func TestVerificationFindingsReachSnapshotHistoryAndWarnings(t *testing.T) {
 		t.Fatal("background workers did not stop")
 	}
 }
+
+func TestDiagnosticsAfterFailureAndRecovery(t *testing.T) {
+	s, _, proc := newDemoScanner(t)
+	if _, err := s.ScanOnce(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(proc, proc+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ScanOnce(); err == nil {
+		t.Fatal("expected failure")
+	}
+	task := s.Diagnostics(nil).Tasks[0]
+	if !task.Failed || task.Errors != 1 || task.Runs != 2 {
+		t.Fatal(task)
+	}
+	if err := os.Rename(proc+".offline", proc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ScanOnce(); err != nil {
+		t.Fatal(err)
+	}
+	task = s.Diagnostics(nil).Tasks[0]
+	if task.Failed || task.Errors != 1 || task.Runs != 3 || task.Max < task.Average || task.Interval <= 0 {
+		t.Fatal(task)
+	}
+}

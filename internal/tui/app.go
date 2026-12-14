@@ -74,12 +74,13 @@ const (
 	pSys
 	pMetrics // только при включённом сборе метрик
 	pLoad    // сетевая нагрузка: только при включённом наблюдении
+	pScanner
 	nPanels
 )
 
 // panelKeys — ключи каталога для названий панелей.
 var panelKeys = [nPanels]string{"tui.panel.status", "tui.panel.susp", "tui.panel.procs", "tui.panel.net", "tui.panel.ports",
-	"tui.panel.audit", "tui.panel.f2b", "tui.panel.ufw", "web.tab.logins", "web.tab.timeline", "web.tab.changes", "web.tab.learning", "tui.panel.hist", "tui.panel.sys", "tui.panel.metrics", "tui.panel.netload"}
+	"tui.panel.audit", "tui.panel.f2b", "tui.panel.ufw", "web.tab.logins", "web.tab.timeline", "web.tab.changes", "web.tab.learning", "tui.panel.hist", "tui.panel.sys", "tui.panel.metrics", "tui.panel.netload", "tui.section.scanner"}
 
 // sortKeys — режимы сортировки списка процессов (ключи каталога).
 var sortKeys = []string{"tui.sort.risk", "tui.sort.cpu", "tui.sort.mem", "tui.sort.pid", "tui.sort.name"}
@@ -104,6 +105,11 @@ type Options struct {
 
 // App — состояние интерфейса.
 type App struct {
+	timeGroups                       []view.TimelineGroup
+	mode, profile                    int
+	sections                         [7]rect
+	home                             []view.Row
+	selected                         [nPanels]string
 	logins                           []model.LoginEvent
 	loginGroups                      []view.LoginGroup
 	showSystemInfo, showAuditDetails bool
@@ -185,7 +191,7 @@ func New(opt Options) *App {
 	if _, ok := i18n.Parse(string(opt.Lang)); !ok {
 		opt.Lang = i18n.Default()
 	}
-	return &App{src: opt.Source, out: opt.Out, refresh: opt.Refresh, lang: opt.Lang, focus: pSusp, expanded: pSusp,
+	return &App{mode: 1, src: opt.Source, out: opt.Out, refresh: opt.Refresh, lang: opt.Lang, focus: pSusp, expanded: pSusp,
 		mrange: metrics.RangeHour, byKey: map[string]view.Summary{}}
 }
 
@@ -224,6 +230,7 @@ func (a *App) Run() error {
 		st.restore()
 	}()
 
+	a.focus = pStatus
 	a.w, a.h, _ = termSize(fd)
 	a.load()
 
@@ -345,6 +352,9 @@ func (a *App) visible() []panelID {
 	}
 	out := make([]panelID, 0, nPanels)
 	for p := pStatus; p < nPanels; p++ {
+		if p == pScanner && (a.data == nil || !a.data.partial) {
+			continue
+		}
 		if p == pAuth && !available.Logins && (a.data == nil || a.data.Auth == nil) {
 			continue
 		}
@@ -384,14 +394,13 @@ func (a *App) hasNet() bool {
 // metricRow — строка панели «Метрики»: ряд, его текущее значение,
 // среднее и максимум за окно.
 type metricRow struct {
-	Key   string  `json:"key"`
-	Name  string  `json:"name"`
-	Now   float64 `json:"now"`
-	Avg   float64 `json:"avg"`
-	Max   float64 `json:"max"`
-	Count int     `json:"points"`
-	// Vals — значения точек окна для графика.
-	Vals []float64 `json:"-"`
+	Key    string          `json:"key"`
+	Name   string          `json:"name"`
+	Now    float64         `json:"now"`
+	Avg    float64         `json:"avg"`
+	Max    float64         `json:"max"`
+	Count  int             `json:"points"`
+	Points []metrics.Point `json:"-"`
 }
 
 // hasF2B — fail2ban установлен (данные о нём пришли).
@@ -423,6 +432,12 @@ func (a *App) rebuild() {
 	if a.data == nil {
 		return
 	}
+	a.home = a.home[:0]
+	for _, row := range a.data.Status.Dashboard {
+		if row.Level <= a.mode || row.Alert {
+			a.home = append(a.home, row)
+		}
+	}
 	a.logins = nil
 	a.timeline = nil
 	if a.data.Auth != nil {
@@ -439,11 +454,13 @@ func (a *App) rebuild() {
 			a.timeline = append(a.timeline, e)
 		}
 	}
+	a.timeGroups = view.GroupTimeline(a.timeline)
 	a.byKey = make(map[string]view.Summary, len(a.data.Procs))
 	for _, p := range a.data.Procs {
 		a.byKey[p.Key] = p
 	}
 
+	a.rememberProcess()
 	a.susp = a.susp[:0]
 	if !a.data.partial || a.focus == pSusp {
 		for _, p := range a.data.Procs {
@@ -459,6 +476,7 @@ func (a *App) rebuild() {
 		})
 
 	}
+	a.procs = a.procs[:0]
 	if !a.data.partial || a.focus == pProcs {
 		if a.treeMode {
 			a.buildTree()
@@ -545,7 +563,7 @@ func (a *App) rebuild() {
 	a.system = a.system[:0]
 	for _, f := range a.data.System {
 		if a.lists[pSys].filter == "" {
-			if a.showSystemInfo || !view.SystemDetailOnly(f) {
+			if a.showSystemInfo || !view.SystemDetailOnly(f) && (!a.data.partial || f.Risk != model.RiskLow || f.ReviewFirst || f.Incomplete()) {
 				a.system = append(a.system, f)
 			}
 			continue
@@ -563,7 +581,8 @@ func (a *App) rebuild() {
 	}
 	a.buildMetrics()
 	a.buildNet()
-	for p := pSusp; p < nPanels; p++ {
+	a.restoreProcess()
+	for p := pStatus; p < nPanels; p++ {
 		if !a.data.partial || a.focus == p {
 			a.clamp(p)
 		}
@@ -672,14 +691,12 @@ func (a *App) buildMetrics() {
 			continue
 		}
 		r := metricRow{Key: k, Name: name, Count: len(pts)}
+		r.Points = pts
+		r.Now = mv.Current[k]
 		sum := 0.0
-		for i, p := range pts {
+		for _, p := range pts {
 			sum += p.Avg
 			r.Max = max(r.Max, p.Max)
-			r.Vals = append(r.Vals, p.Avg)
-			if i == len(pts)-1 {
-				r.Now = p.Avg
-			}
 		}
 		if len(pts) > 0 {
 			r.Avg = sum / float64(len(pts))
@@ -704,6 +721,12 @@ func (a *App) buildNet() {
 
 func (a *App) count(p panelID) int {
 	switch p {
+	case pStatus:
+		return len(a.home)
+	case pScanner:
+		if d := a.data.Status.Diagnostics; d != nil {
+			return len(d.Tasks)
+		}
 	case pAuth:
 		return len(a.loginGroups)
 	case pLearning:
@@ -717,7 +740,7 @@ func (a *App) count(p panelID) int {
 		}
 		return 0
 	case pTimeline:
-		return len(a.timeline)
+		return len(a.timeGroups)
 	case pSusp:
 		return len(a.susp)
 	case pProcs:
@@ -813,6 +836,9 @@ func (a *App) handleKey(k Key) bool {
 	case KeyBackTab:
 		a.cyclePanel(-1)
 	case KeyRight, KeyEnter:
+		if k.Kind == KeyEnter && a.openHome() {
+			break
+		}
 		if !a.openSystemGroup() && !a.inMain {
 			a.inMain, a.mainOffset = true, 0
 		}
@@ -855,10 +881,20 @@ func (a *App) runeKey(r rune, list panelID) bool {
 		if !a.backSystemGroup() {
 			a.inMain = false
 		}
+	case 'D':
+		a.mode = (a.mode + 1) % 3
+		a.showSystemInfo, a.showAuditDetails = a.mode == 2, a.mode == 2
+		a.rebuild()
+		a.flash(a.modeText(), false)
+	case 'P':
+		if a.data != nil && len(a.data.Status.Profiles) > 0 {
+			a.profile = (a.profile + 1) % len(a.data.Status.Profiles)
+			a.flash(a.txt(a.data.Status.Profiles[a.profile].Name), false)
+		}
 	case ']':
-		a.cyclePanel(1)
+		a.cycleSection(1)
 	case '[':
-		a.cyclePanel(-1)
+		a.cycleSection(-1)
 	case '1', '2', '3', '4', '5', '6', '7', '8', '9':
 		if vis := a.visible(); int(r-'1') < len(vis) {
 			a.focusPanel(vis[r-'1'])
@@ -869,7 +905,7 @@ func (a *App) runeKey(r rune, list panelID) bool {
 			a.focusPanel(vis[9])
 		}
 	case '/':
-		if a.focus >= pSusp {
+		if a.focus >= pSusp && a.focus != pScanner {
 			a.inMain = false
 			a.editing = true
 		}
@@ -904,7 +940,6 @@ func (a *App) runeKey(r rune, list panelID) bool {
 				a.flash(a.tr("tui.error", err.Error()), true)
 			} else {
 				a.flash(a.tr("tui.flash.audit_started"), false)
-				time.Sleep(300 * time.Millisecond)
 				a.load()
 			}
 			return false
@@ -913,7 +948,6 @@ func (a *App) runeKey(r rune, list panelID) bool {
 			a.flash(a.tr("tui.error", err.Error()), true)
 		} else {
 			a.flash(a.tr("tui.flash.scan_started"), false)
-			time.Sleep(300 * time.Millisecond)
 			a.load()
 		}
 	case 'p':
@@ -987,6 +1021,10 @@ func (a *App) editKey(k Key) {
 }
 
 func (a *App) focusPanel(p panelID) {
+	if a.focus != p {
+		a.rememberProcess()
+		a.mainOffset = 0
+	}
 	a.focus, a.inMain = p, false
 	if p >= pSusp {
 		a.expanded = p
@@ -1011,7 +1049,7 @@ func (a *App) page() int {
 
 // move сдвигает курсор активного списка или прокручивает подробности.
 func (a *App) move(d int) {
-	if a.inMain || a.focus == pStatus {
+	if a.inMain || a.focus == pStatus && (a.data == nil || !a.data.partial) {
 		a.mainOffset += d
 		maxOff := max(0, len(a.mainLines)-a.mainH)
 		a.mainOffset = min(max(a.mainOffset, 0), maxOff)
@@ -1050,6 +1088,12 @@ func (a *App) mouse(k Key) {
 			a.move(d)
 		}
 	case 0: // левая кнопка
+		for i, r := range a.sections {
+			if r.has(k.X, k.Y) {
+				a.goSection(i)
+				return
+			}
+		}
 		if inMain {
 			a.inMain = true
 			return
@@ -1058,7 +1102,7 @@ func (a *App) mouse(k Key) {
 			return
 		}
 		a.focusPanel(target)
-		if target >= pSusp {
+		if target >= pSusp || target == pStatus && a.data.partial {
 			r := a.rects[target]
 			row := k.Y - r.y - 1 - a.headers[target]
 			if row >= 0 {
@@ -1066,6 +1110,7 @@ func (a *App) mouse(k Key) {
 				l.cursor = l.offset + row
 				a.clamp(target)
 				a.mainOffset = 0
+				a.openHome()
 			}
 		}
 	}
@@ -1094,8 +1139,15 @@ func (a *App) copyJSON() {
 			v = a.data.Changes
 		}
 	case pTimeline:
-		if i := a.lists[pTimeline].cursor; i >= 0 && i < len(a.timeline) {
-			v = a.timeline[i]
+		if i := a.lists[pTimeline].cursor; i >= 0 && i < len(a.timeGroups) {
+			var group []model.TimelineEvent
+			for _, j := range a.timeGroups[i].Indices {
+				group = append(group, a.timeline[j])
+			}
+			v = group
+			if len(group) == 1 {
+				v = group[0]
+			}
 		}
 	case pNet:
 		if s, ok := a.selSocket(); ok {

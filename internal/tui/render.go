@@ -27,7 +27,11 @@ func (a *App) minHeight() int { return len(a.visible()) + 2 }
 
 // draw рисует кадр целиком и выводит его.
 func (a *App) draw() {
+	prev := a.scr
 	a.render()
+	if prev != nil && prev.W == a.scr.W && prev.H == a.scr.H && slices.Equal(prev.cells, a.scr.cells) {
+		return
+	}
 	_ = a.scr.Flush(a.out)
 }
 
@@ -64,8 +68,13 @@ func (a *App) render() {
 		a.rects[i] = rect{}
 	}
 
+	clear(a.sections[:])
 	if showLeft {
-		a.layoutLeft(lw, contentH)
+		if a.data != nil && a.data.partial {
+			a.sectionLayout(lw, contentH)
+		} else {
+			a.layoutLeft(lw, contentH)
+		}
 	}
 	if showMain {
 		a.rects[nPanels] = rect{lw, 0, a.w - lw, contentH}
@@ -190,7 +199,11 @@ func secs(f float64) string {
 
 func (a *App) listTitle(p panelID) string {
 	if a.data != nil && a.data.partial && a.data.panel != p {
-		return fmt.Sprintf("[%d] %s", a.panelNum(p), a.panelTitle(p))
+		label := fmt.Sprintf("[%d] %s", a.panelNum(p), a.panelTitle(p))
+		if a.lists[p].filter != "" {
+			label += " · /" + a.lists[p].filter
+		}
+		return label
 	}
 	t := fmt.Sprintf("[%d] %s (%d)", a.panelNum(p), a.panelTitle(p), a.count(p))
 	if p == pProcs {
@@ -323,6 +336,20 @@ func shortUser(u string) string { return fit(u, 8) }
 // row — строка списка в виде кусков с цветами.
 func (a *App) row(p panelID, i, w int) []seg {
 	switch p {
+	case pStatus:
+		r := a.home[i]
+		style := stNormal
+		if r.Alert {
+			style = stWarn
+		}
+		return []seg{{a.txt(r.Text), style}}
+	case pScanner:
+		t := a.data.Status.Diagnostics.Tasks[i]
+		label := a.tr("tui.dashboard.running")
+		if !t.Running {
+			label = a.tr("tui.ms", fmtMetric(t.Last))
+		}
+		return []seg{{a.txt(t.Name), stBold}, {" " + label, stDim}}
 	case pSusp:
 		pr := a.susp[i]
 		rest := pr.Exe
@@ -478,8 +505,13 @@ func (a *App) row(p panelID, i, w int) []seg {
 		}
 		return []seg{{title, stNormal}}
 	case pTimeline:
-		e := a.timeline[i]
-		return []seg{{e.Time.Local().Format("01-02 15:04") + " ", stDim}, {e.Kind + " " + a.txt(e.Detail), riskStyle(e.Risk.String())}}
+		g := a.timeGroups[i]
+		e := a.timeline[g.Indices[0]]
+		count := ""
+		if len(g.Indices) > 1 {
+			count = fmt.Sprintf("×%d ", len(g.Indices))
+		}
+		return []seg{{e.Time.Local().Format("01-02 15:04") + " ", stDim}, {count + e.Kind + " " + a.txt(e.Detail), riskStyle(g.Risk.String())}}
 	case pHist:
 		e := a.events[i]
 		who := e.Name
@@ -502,7 +534,7 @@ func (a *App) row(p panelID, i, w int) []seg {
 		index := a.systemRows[i]
 		f := a.system[index]
 		if g, ok := a.systemGroups[index]; ok && a.systemGroup == "" {
-			return []seg{{riskShort(f.Risk.String()) + " ", riskStyle(f.Risk.String())}, {a.tr("web.system.group", len(g.Indices)) + " · " + g.Directory + " · " + g.Owner, stBold}}
+			return []seg{{riskShort(f.Risk.String()) + " ", riskStyle(f.Risk.String())}, {a.tr(g.Label(), len(g.Indices)) + " · " + strings.TrimSpace(g.Rule+g.Directory+" "+g.Owner), stBold}}
 		}
 		mark := ""
 		if f.ReviewFirst && !f.Suppressed {
@@ -544,8 +576,8 @@ func (a *App) row(p panelID, i, w int) []seg {
 		return []seg{
 			{fit(m.Name, 30) + " ", stNormal},
 			{fitLeft(a.metricNow(m), 8) + "  ", nowSt},
-			{fitLeft(fmtMetric(m.Avg), 8) + "  ", stDim},
-			{fitLeft(fmtMetric(m.Max), 8), stDim},
+			{fitLeft(m.aggregate(m.Avg), 8) + "  ", stDim},
+			{fitLeft(m.aggregate(m.Max), 8), stDim},
 		}
 	}
 	return nil
@@ -705,7 +737,14 @@ func (a *App) mainContent(w int) (string, []line) {
 		return a.tr("tui.title.details"), b.lines
 	}
 	switch a.focus {
+	case pScanner:
+		a.scannerPanel(b)
+		return a.panelTitle(pScanner), b.lines
 	case pStatus:
+		if a.data.partial {
+			a.dashboard(b)
+			return a.tr("tui.dashboard"), b.lines
+		}
 		a.overview(b)
 		return a.tr("tui.title.overview"), b.lines
 	case pNet:
@@ -750,7 +789,7 @@ func (a *App) mainContent(w int) (string, []line) {
 		b.para(a.tr("web.overview.toggle", a.yesNo(a.showSystemInfo)), stDim, 0)
 		if g, ok := a.selSystemGroup(); ok {
 			a.systemGroupDetail(b, g)
-			return a.tr("web.system.group", len(g.Indices)), b.lines
+			return a.tr(g.Label(), len(g.Indices)), b.lines
 		}
 		f, ok := a.selSystem()
 		if !ok {
@@ -880,13 +919,23 @@ func (a *App) mainContent(w int) (string, []line) {
 		return a.tr("web.tab.changes"), b.lines
 	case pTimeline:
 		i := a.lists[pTimeline].cursor
-		if i >= 0 && i < len(a.timeline) {
-			e := a.timeline[i]
-			b.para(fmtTime(e.Time)+" "+e.Kind, stBold, 0)
-			b.para(e.Source, stDim, 0)
-			b.para(a.txt(e.Detail), stNormal, 0)
-			for _, cmd := range e.VerifyCommands {
-				b.para(cmd, stNormal, 0)
+		if i >= 0 && i < len(a.timeGroups) {
+			g := a.timeGroups[i]
+			if len(g.Indices) > 1 {
+				if g.Confirmed {
+					b.para(a.tr("tui.dashboard.same")+" · "+a.timeline[g.Indices[0]].ProcessKey, stBold, 0)
+				} else {
+					b.para(a.tr("tui.dashboard.near"), stWarn, 0)
+				}
+			}
+			for _, j := range g.Indices {
+				e := a.timeline[j]
+				b.para(fmtTime(e.Time)+" "+e.Kind+" "+e.Risk.String(), stBold, 0)
+				b.para(e.Source, stDim, 0)
+				b.para(a.txt(e.Detail), stNormal, 0)
+				for _, cmd := range e.VerifyCommands {
+					b.para(cmd, stNormal, 0)
+				}
 			}
 		}
 		return a.tr("web.tab.timeline"), b.lines
@@ -1226,10 +1275,10 @@ func (a *App) auditHeader(b *lb) {
 		st := stOK
 		if av.Summary.Fail > 0 {
 			st = riskStyle("CRITICAL")
-		} else if av.Summary.Warn > 0 {
+		} else if av.Summary.Warn > 0 || av.Summary.Unknown > 0 || av.Summary.Pass == 0 {
 			st = stWarn
 		}
-		b.para(a.tr("web.audit.score", av.Passed, av.Total, av.Summary.Fail, av.Summary.Warn, av.Summary.Info, av.Summary.NA+av.Summary.Unknown), st, 0)
+		b.para(a.tr("web.audit.score", av.Passed, av.Total, av.Summary.Fail, av.Summary.Warn, av.Summary.Info, av.Summary.NA, av.Summary.Unknown), st, 0)
 	}
 	if av != nil && av.Enabled && av.Ready && av.InventorySource != nil {
 		src := av.InventorySource
@@ -1388,8 +1437,16 @@ var sparkBlocks = []rune("▁▂▃▄▅▆▇█")
 // spark — мини-график из блочных символов: не больше w последних
 // значений, ноль — пробел (чтобы пустые часы не выглядели как попытки).
 func spark(vals []int, w int) string {
+	if w <= 0 {
+		return ""
+	}
 	if len(vals) > w {
-		vals = vals[len(vals)-w:]
+		out := make([]int, w)
+		for i, v := range vals {
+			j := i * w / len(vals)
+			out[j] = max(out[j], v)
+		}
+		vals = out
 	}
 	mx := 0
 	for _, v := range vals {
@@ -1398,6 +1455,8 @@ func spark(vals []int, w int) string {
 	out := make([]rune, len(vals))
 	for i, v := range vals {
 		switch {
+		case v < 0:
+			out[i] = '·'
 		case v == 0:
 			out[i] = ' '
 		default:
@@ -1593,15 +1652,19 @@ func (a *App) overview(b *lb) {
 	for _, rk := range []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"} {
 		b.add(seg{"  " + fit(rk, 10), riskStyle(rk)}, seg{strconv.Itoa(st.Stats.ByRisk[rk]), stNormal})
 	}
-	if av := st.Audit; av.Enabled && av.Ready {
-		b.header(a.tr("tui.panel.audit"))
+	b.header(a.tr("tui.panel.audit"))
+	if av := st.Audit; !av.Enabled {
+		b.para(a.tr("web.audit.disabled"), stDim, 2)
+	} else if !av.Ready || av.Running {
+		b.para(a.tr("web.audit.running"), stWarn, 2)
+	} else {
 		st := stOK
 		if av.Fail > 0 {
 			st = riskStyle("CRITICAL")
-		} else if av.Warn > 0 {
+		} else if av.Warn > 0 || av.Unknown > 0 || av.Pass == 0 {
 			st = stWarn
 		}
-		b.para(a.tr("web.audit.score", av.Pass, av.Pass+av.Fail+av.Warn, av.Fail, av.Warn, av.Info, av.NA+av.Unknown), st, 2)
+		b.para(a.tr("web.audit.score", av.Pass, av.Pass+av.Fail+av.Warn, av.Fail, av.Warn, av.Info, av.NA, av.Unknown), st, 2)
 	}
 	if x := st.Ports; x != nil {
 		b.header(a.tr("tui.h.exposure"))
@@ -1683,9 +1746,19 @@ func (a *App) overview(b *lb) {
 	b.para(a.tr("tui.quickstart"), stNormal, 2)
 }
 
+func (m metricRow) aggregate(value float64) string {
+	if m.Count == 0 {
+		return "—"
+	}
+	return fmtMetric(value)
+}
+
 func (a *App) metricNow(m metricRow) string {
 	mv := a.data.Metrics
 	if mv == nil || mv.Now == nil || mv.Stale || slices.Contains(mv.Now.Missing, m.Key) {
+		return "—"
+	}
+	if _, ok := mv.Current[m.Key]; !ok {
 		return "—"
 	}
 	return fmtMetric(m.Now)
@@ -1721,19 +1794,35 @@ func (a *App) metricsHeader(b *lb) {
 	}
 }
 
+func metricSpark(pts []metrics.Point, w int) string {
+	if len(pts) == 0 || w <= 0 {
+		return ""
+	}
+	vals := make([]int, w)
+	for i := range vals {
+		vals[i] = -1
+	}
+	span := pts[len(pts)-1].T.Sub(pts[0].T)
+	for _, p := range pts {
+		j := 0
+		if span > 0 {
+			j = int(float64(p.T.Sub(pts[0].T)) / float64(span) * float64(w-1))
+		}
+		if j >= 0 && j < w {
+			vals[j] = max(vals[j], int(p.Max*100))
+		}
+	}
+	return spark(vals, w)
+}
+
 // metricDetail — график выбранного ряда и текущие значения по ядрам,
 // разделам, устройствам и интерфейсам.
 func (a *App) metricDetail(b *lb, m metricRow) {
 	b.header(a.tr("tui.h.chart"))
-	vals := make([]int, len(m.Vals))
-	for i, v := range m.Vals {
-		vals[i] = int(v * 100)
-	}
-	width := max(b.w-4, 10)
-	b.add(seg{"  " + spark(vals, width), stOK})
+	b.add(seg{"  " + metricSpark(m.Points, max(b.w-4, 1)), stOK})
 	b.kv(a.tr("web.metrics.now"), a.metricNow(m))
-	b.kv(a.tr("web.metrics.avg"), fmtMetric(m.Avg))
-	b.kv(a.tr("web.metrics.max"), fmtMetric(m.Max))
+	b.kv(a.tr("web.metrics.avg"), m.aggregate(m.Avg))
+	b.kv(a.tr("web.metrics.max"), m.aggregate(m.Max))
 	mv := a.data.Metrics
 	if mv == nil || mv.Now == nil {
 		return
@@ -1750,11 +1839,16 @@ func (a *App) metricDetail(b *lb, m metricRow) {
 		b.header(a.tr("tui.h.parts"))
 		for _, p := range now.Parts {
 			st := stNormal
-			if p.Percent >= 90 {
+			if mv.DiskFullThreshold > 0 && p.Percent > mv.DiskFullThreshold {
 				st = stWarn
 			}
 			b.add(seg{"  " + fit(p.Point, 24), stNormal}, seg{fitLeft(fmtMetric(p.Percent), 6) + " %  ", st},
 				seg{fmtBytes(p.Free) + " " + a.tr("web.col.free"), stDim})
+			inode := stNormal
+			if mv.DiskFullThreshold > 0 && p.InodePct > mv.DiskFullThreshold {
+				inode = stWarn
+			}
+			b.add(seg{"  " + a.tr("web.col.inodes") + " " + fmtMetric(p.InodePct) + " %", inode})
 		}
 	}
 	if len(now.Disks) > 0 {
@@ -1959,7 +2053,8 @@ func (a *App) drawBottom() {
 var helpLines = [][2]string{
 	{"", "tui.help.nav"},
 	{"1 … N", "tui.help.panels"},
-	{"Tab / Shift+Tab, [ ]", "tui.help.next_panel"},
+	{"Tab / Shift+Tab", "tui.help.next_panel"},
+	{"[ ] · D · P", "tui.dashboard.help"},
 	{"↑ ↓ / j k", "tui.help.select"},
 	{"PgUp PgDn, Ctrl+U Ctrl+D", "tui.help.page"},
 	{"Home End / g G", "tui.help.home_end"},

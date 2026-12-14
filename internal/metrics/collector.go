@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/telemetry"
 )
 
 // Значения по умолчанию (SSG_METRICS_*, SSG_STEAL_THRESHOLD,
@@ -95,11 +97,13 @@ type Sampler interface {
 
 // Collector снимает метрики и хранит ряды в памяти.
 type Collector struct {
+	telemetry.Meter
 	opt      Options
 	capMonth int
 
 	mu       sync.RWMutex
 	last     *Sample
+	current  map[string]float64
 	prev     raw
 	series   map[string]*metricSeries
 	findings []model.SystemFinding
@@ -182,7 +186,9 @@ func (c *Collector) Collect(now time.Time) (*Sample, error) {
 	if c.opt.BeforeCollect != nil {
 		c.opt.BeforeCollect()
 	}
+	c.Start(i18n.T("tui.panel.metrics"), c.opt.Interval)
 	r, err := c.readRaw(now)
+	defer func() { c.Finish(err != nil) }()
 	if err != nil {
 		return nil, err
 	}
@@ -224,10 +230,9 @@ func (c *Collector) Collect(now time.Time) (*Sample, error) {
 		}
 		sort.Strings(s.Missing)
 	}
+	maps.Copy(values, extra)
+	c.current = values
 	for k, v := range values {
-		add(k, v)
-	}
-	for k, v := range extra {
 		add(k, v)
 	}
 	c.dirty = true
@@ -513,18 +518,20 @@ func (c *Collector) Sample() *Sample {
 
 // View — ответ /api/metrics: текущие значения и ряды окна.
 type View struct {
-	Stale       bool               `json:"stale"`
-	Enabled     bool               `json:"enabled"`
-	Ready       bool               `json:"ready"`
-	Range       string             `json:"range"`
-	StepSec     float64            `json:"stepSec"`
-	IntervalSec float64            `json:"intervalSec"`
-	RetentionH  float64            `json:"retentionH"`
-	Now         *Sample            `json:"now,omitempty"`
-	Series      map[string][]Point `json:"series"`
-	VM          bool               `json:"vm"`
-	Container   bool               `json:"container"`
-	PSI         bool               `json:"psi"`
+	Current           map[string]float64 `json:"current"`
+	DiskFullThreshold float64            `json:"diskFullThreshold"`
+	Stale             bool               `json:"stale"`
+	Enabled           bool               `json:"enabled"`
+	Ready             bool               `json:"ready"`
+	Range             string             `json:"range"`
+	StepSec           float64            `json:"stepSec"`
+	IntervalSec       float64            `json:"intervalSec"`
+	RetentionH        float64            `json:"retentionH"`
+	Now               *Sample            `json:"now,omitempty"`
+	Series            map[string][]Point `json:"series"`
+	VM                bool               `json:"vm"`
+	Container         bool               `json:"container"`
+	PSI               bool               `json:"psi"`
 	// Alerts — ID сработавших признаков из метрик (для плашки в шапке).
 	Alerts []string `json:"alerts"`
 }
@@ -534,17 +541,25 @@ func (c *Collector) View(rng string) View {
 	rng = ValidRange(rng)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	v := View{Enabled: true, Range: rng, StepSec: StepSeconds(rng, c.opt.Interval), IntervalSec: c.opt.Interval.Seconds(),
+	v := View{Current: maps.Clone(c.current), DiskFullThreshold: c.opt.DiskFullThreshold, Enabled: true, Range: rng, StepSec: StepSeconds(rng, c.opt.Interval), IntervalSec: c.opt.Interval.Seconds(),
 		RetentionH: c.opt.Retention.Hours(), Now: c.last, Series: map[string][]Point{}, Alerts: []string{}}
+	window := map[string]time.Duration{RangeHour: time.Hour, RangeDay: 24 * time.Hour, RangeMonth: 30 * 24 * time.Hour}[rng]
 	for k, ms := range c.series {
-		v.Series[k] = ms.points(rng)
+		pts := ms.points(rng)
+		if c.last != nil {
+			cutoff := c.last.Time.Add(-window)
+			for len(pts) > 0 && pts[0].T.Before(cutoff) {
+				pts = pts[1:]
+			}
+		}
+		v.Series[k] = pts
 	}
 	for _, f := range c.findings {
 		v.Alerts = append(v.Alerts, f.ID)
 	}
 	sort.Strings(v.Alerts)
 	if c.last != nil {
-		v.Stale = time.Since(c.last.Time) > 3*c.opt.Interval
+		v.Stale = c.Timing().Failed || time.Since(c.last.Time) > 3*c.opt.Interval
 		v.Ready, v.VM, v.Container, v.PSI = true, c.last.VM, c.last.Container, c.last.PSI != nil
 	}
 	return v
@@ -552,18 +567,19 @@ func (c *Collector) View(rng string) View {
 
 // Brief — метрики для шапки и «Обзора»: текущие значения без рядов.
 type Brief struct {
-	Stale     bool      `json:"stale"`
-	Missing   []string  `json:"missing,omitempty"`
-	Ready     bool      `json:"ready"`
-	Time      time.Time `json:"time"`
-	CPU       float64   `json:"cpu"`
-	Steal     float64   `json:"steal"`
-	Load1     float64   `json:"load1"`
-	NumCPU    int       `json:"numCPU"`
-	Mem       float64   `json:"mem"`
-	Swap      float64   `json:"swap"`
-	DiskPct   float64   `json:"diskPct"`
-	DiskPoint string    `json:"diskPoint,omitempty"`
+	Typical   map[string]Typical `json:"typical,omitempty"`
+	Stale     bool               `json:"stale"`
+	Missing   []string           `json:"missing,omitempty"`
+	Ready     bool               `json:"ready"`
+	Time      time.Time          `json:"time"`
+	CPU       float64            `json:"cpu"`
+	Steal     float64            `json:"steal"`
+	Load1     float64            `json:"load1"`
+	NumCPU    int                `json:"numCPU"`
+	Mem       float64            `json:"mem"`
+	Swap      float64            `json:"swap"`
+	DiskPct   float64            `json:"diskPct"`
+	DiskPoint string             `json:"diskPoint,omitempty"`
 	// StealOver, DiskOver — значение выше порога (SSG_STEAL_THRESHOLD,
 	// SSG_DISK_FULL_THRESHOLD). Пороги знает только сборщик, поэтому
 	// интерфейсы не повторяют их у себя.
@@ -587,7 +603,7 @@ func (c *Collector) Brief() *Brief {
 	if s == nil {
 		return &Brief{}
 	}
-	b := &Brief{Stale: time.Since(s.Time) > 3*c.opt.Interval, Missing: s.Missing, Ready: true, Time: s.Time, CPU: s.CPU.Busy, Steal: s.CPU.Steal, Load1: s.Load.One, NumCPU: s.NumCPU,
+	b := &Brief{Stale: c.Timing().Failed || time.Since(s.Time) > 3*c.opt.Interval, Missing: s.Missing, Ready: true, Time: s.Time, CPU: s.CPU.Busy, Steal: s.CPU.Steal, Load1: s.Load.One, NumCPU: s.NumCPU,
 		Mem: s.Mem.Percent, Swap: s.Mem.SwapPct, UptimeSec: s.UptimeSec, VM: s.VM, Container: s.Container,
 		Alerts: len(c.findings)}
 	for _, d := range s.Disks {
@@ -599,12 +615,22 @@ func (c *Collector) Brief() *Brief {
 		b.NetTx += n.TxMBs
 	}
 	for _, p := range s.Parts {
-		if p.Percent > b.DiskPct {
+		if p.Percent > b.DiskPct || b.DiskPoint == "" {
 			b.DiskPct, b.DiskPoint = p.Percent, p.Point
 		}
+		b.DiskOver = b.DiskOver || p.InodePct > c.opt.DiskFullThreshold || p.Percent > c.opt.DiskFullThreshold
 	}
 	b.StealOver = s.VM && !s.Average && s.CPU.Steal > c.opt.StealThreshold
-	b.DiskOver = b.DiskPct > c.opt.DiskFullThreshold
+	b.Typical = make(map[string]Typical)
+	for _, key := range []string{KeyCPU, KeyMem, KeyDiskBusy, KeyNetRx, KeyNetTx, KeyLoad1, KeyDiskRead, KeyDiskWrite, "net_estab"} {
+		if ms := c.series[key]; ms != nil {
+			if v, ok := c.current[key]; ok && !b.Stale {
+				if r, ok := ms.typical(s.Time, v); ok {
+					b.Typical[key] = r
+				}
+			}
+		}
+	}
 	return b
 }
 

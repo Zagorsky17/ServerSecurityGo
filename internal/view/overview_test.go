@@ -97,3 +97,31 @@ func TestIndependentSourceAge(t *testing.T) {
 		t.Fatal(st.Sources, st.Warnings)
 	}
 }
+
+func TestDashboardProfilesAndGrouping(t *testing.T) {
+	now := time.Now()
+	st := Status{Stats: model.Stats{ByRisk: map[string]int{"HIGH": 2, "CRITICAL": 1}}, Metrics: &metrics.Brief{Ready: true, Time: now, Typical: map[string]metrics.Typical{}}, Audit: AuditBrief{Enabled: true, Ready: true, AuditCounts: AuditCounts{Unknown: 2}}}
+	for _, k := range []string{"cpu", "mem", "net_rx", "net_tx", "net_estab", "disk_busy", "disk_read", "disk_write", "load1"} {
+		st.Metrics.Typical[k] = metrics.Typical{Current: 87, Median: 12, Low: 10, High: 14}
+	}
+	st.dashboard()
+	if len(st.Profiles) != 5 || !st.Dashboard[0].Alert || !st.Dashboard[3].Alert {
+		t.Fatal(st)
+	}
+	for _, p := range st.Profiles {
+		if len(p.Rows) != 3 {
+			t.Fatal(p)
+		}
+	}
+	f := model.SystemFinding{Finding: model.Finding{ID: "repeated"}, Risk: model.RiskMedium}
+	high := f
+	high.Risk = model.RiskHigh
+	if g := GroupSystem([]model.SystemFinding{f, high, f, high}); len(g) != 1 || !reflect.DeepEqual(g[0].Indices, []int{0, 2}) {
+		t.Fatal(g)
+	}
+	events := []model.TimelineEvent{{Time: now, ProcessKey: "1:5"}, {Time: now, ProcessKey: "1:7"}, {Time: now}, {Time: now, Risk: model.RiskHigh}, {Time: now.Add(time.Hour), ProcessKey: "1:5"}}
+	g := GroupTimeline(events)
+	if len(g) != 3 || !g[0].Confirmed || !reflect.DeepEqual(g[0].Indices, []int{0, 4}) || g[2].Confirmed || g[2].Risk != model.RiskHigh {
+		t.Fatal(g)
+	}
+}

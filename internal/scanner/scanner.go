@@ -37,6 +37,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/redact"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/rootkit"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/selfcheck"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/telemetry"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/ufw"
 )
 
@@ -85,21 +86,24 @@ type MetricsSource interface {
 
 // Scanner — периодический сканер процессов.
 type Scanner struct {
-	recent       *model.RecentReport
-	opt          Options
-	mu           sync.RWMutex
-	snap         *model.Snapshot
-	lastSuccess  time.Time
-	owners       integrity.OwnerCache
-	combined     *model.Snapshot
-	combinedSelf []model.SystemFinding
-	taskNotice   i18n.Msg
-	self         *selfcheck.Monitor
-	baselines    *baseline.Monitor
-	seq          atomic.Uint64
-	rescan       chan struct{}
-	scanMu       sync.Mutex // сканирования не должны пересекаться
-	f2b          *fail2ban.Collector
+	scans           telemetry.Meter
+	backgroundTasks []*telemetry.Meter
+	usage           processUsage
+	recent          *model.RecentReport
+	opt             Options
+	mu              sync.RWMutex
+	snap            *model.Snapshot
+	lastSuccess     time.Time
+	owners          integrity.OwnerCache
+	combined        *model.Snapshot
+	combinedSelf    []model.SystemFinding
+	taskNotice      i18n.Msg
+	self            *selfcheck.Monitor
+	baselines       *baseline.Monitor
+	seq             atomic.Uint64
+	rescan          chan struct{}
+	scanMu          sync.Mutex // сканирования не должны пересекаться
+	f2b             *fail2ban.Collector
 	// sockDropped — сколько сокетов не вошло в предел на этом
 	// сканировании (под scanMu: сканирования не пересекаются).
 	sockDropped      int
@@ -120,6 +124,7 @@ func New(opt Options) *Scanner {
 	if opt.Recent {
 		s.recent = &model.RecentReport{Incomplete: true, Warnings: []i18n.Msg{i18n.T("warn.recent_pending")}}
 	}
+	s.usage.sample()
 	return s
 }
 
@@ -245,9 +250,11 @@ func (s *Scanner) Run(ctx context.Context) {
 
 // ScanOnce выполняет одно полное сканирование.
 func (s *Scanner) ScanOnce() (*model.Snapshot, error) { return s.scanOnce(context.Background()) }
-func (s *Scanner) scanOnce(runCtx context.Context) (*model.Snapshot, error) {
+func (s *Scanner) scanOnce(runCtx context.Context) (result *model.Snapshot, scanErr error) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
+	s.scans.Start(i18n.T("tui.panel.procs"), s.opt.Interval)
+	defer func() { s.scans.Finish(scanErr != nil) }()
 	if s.opt.BeforeScan != nil {
 		s.opt.BeforeScan()
 	}
@@ -718,4 +725,32 @@ func (s *Scanner) Changes() *model.ChangesReport {
 		return nil
 	}
 	return s.baselines.Report()
+}
+
+func (s *Scanner) Diagnostics(audit any) *telemetry.Report {
+	cpu, rss := s.usage.sample()
+	out := &telemetry.Report{CPU: cpu, RSS: rss}
+	add := func(m interface{ Timing() telemetry.Task }) {
+		if t := m.Timing(); !t.Started.IsZero() {
+			out.Tasks = append(out.Tasks, t)
+		}
+	}
+	add(&s.scans)
+	for _, v := range []any{s.opt.Metrics, audit} {
+		if m, ok := v.(interface{ Timing() telemetry.Task }); ok {
+			add(m)
+		}
+	}
+	if s.self != nil {
+		add(s.self)
+	}
+	if s.baselines != nil {
+		add(s.baselines)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, m := range s.backgroundTasks {
+		add(m)
+	}
+	return out
 }

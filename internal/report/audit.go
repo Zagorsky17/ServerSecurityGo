@@ -108,7 +108,7 @@ func (a *Audit) doc(l i18n.Lang, all bool) *doc {
 		Title:    tr("report.title_audit", view.Printable(a.Hostname)),
 		Subtitle: tr("report.generated_audit", v.Time.Local().Format("2006-01-02 15:04:05"), a.Version),
 		Verdict:  verdict.String(), Class: "risk-" + verdict.String(),
-		Summary: tr("web.audit.score", v.Passed, v.Total, v.Summary.Fail, v.Summary.Warn, v.Summary.Info, v.Summary.NA+v.Summary.Unknown),
+		Summary: tr("web.audit.score", v.Passed, v.Total, v.Summary.Fail, v.Summary.Warn, v.Summary.Info, v.Summary.NA, v.Summary.Unknown),
 		Footer:  tr("cli.audit.footer"),
 	}
 	if !found {

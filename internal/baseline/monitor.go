@@ -12,6 +12,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/telemetry"
 )
 
 func (s *Store) AcceptPorts(b *model.BaselineSnapshot) error {
@@ -38,6 +39,7 @@ func (s *Store) AcceptPorts(b *model.BaselineSnapshot) error {
 }
 
 type Monitor struct {
+	telemetry.Meter
 	store       *Store
 	capture     func(context.Context) *model.BaselineSnapshot
 	mu          sync.RWMutex
@@ -52,6 +54,9 @@ func NewMonitor(store *Store, capture func(context.Context) *model.BaselineSnaps
 }
 func (m *Monitor) Report() *model.ChangesReport { m.mu.RLock(); defer m.mu.RUnlock(); return m.report }
 func (m *Monitor) Refresh(ctx context.Context) {
+	m.Start(i18n.T("web.tab.changes"), time.Hour)
+	failed := true
+	defer func() { m.Finish(failed) }()
 	cur := m.capture(ctx)
 	if cur == nil || ctx.Err() != nil {
 		return
@@ -120,6 +125,7 @@ func (m *Monitor) Refresh(ctx context.Context) {
 		warn(e)
 	}
 	m.mu.Lock()
+	failed = len(out.Warnings) > 0
 	m.host = cur.Host
 	m.report = out
 	m.expected = expected

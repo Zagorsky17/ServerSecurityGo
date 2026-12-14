@@ -238,3 +238,34 @@ func (s *Sample) values() map[string]float64 {
 	}
 	return v
 }
+
+// Typical сравнивает замер с завершёнными четвертями часа за предшествующие сутки.
+// Сравнение справочное, на пороги и доверие не влияет.
+type Typical struct {
+	Current float64 `json:"current"`
+	Median  float64 `json:"median"`
+	Low     float64 `json:"low"`
+	High    float64 `json:"high"`
+}
+
+func (m *metricSeries) typical(now time.Time, current float64) (Typical, bool) {
+	var values [24 * time.Hour / stepMin15]float64
+	n := 0
+	end := now.Truncate(stepMin15)
+	for i := range min(len(values), len(m.min15.pts)) {
+		j := (m.min15.next + len(m.min15.pts) - 1 - i) % len(m.min15.pts)
+		pt := m.min15.pts[j]
+		if pt.T.Before(end.Add(-24 * time.Hour)) {
+			break
+		}
+		if pt.T.Before(end) {
+			values[n] = pt.Avg
+			n++
+		}
+	}
+	if n < int(minBaseline/stepMin15) {
+		return Typical{}, false
+	}
+	sort.Float64s(values[:n])
+	return Typical{current, (values[(n-1)/2] + values[n/2]) / 2, values[n/10], values[n-1-n/10]}, true
+}

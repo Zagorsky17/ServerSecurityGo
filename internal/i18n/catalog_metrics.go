@@ -75,7 +75,7 @@ func init() {
 		"web.metrics.chart_cpu":   {"Процессор и steal", "CPU and steal"},
 		"web.metrics.chart_load":  {"Средняя нагрузка", "Load average"},
 		"web.metrics.chart_mem":   {"Память и swap", "Memory and swap"},
-		"web.metrics.chart_disk":  {"Диски", "Disks"},
+		"web.metrics.chart_disk":  {"Чтение и запись, МБ/с", "Read and write, MB/s"},
 		"web.metrics.chart_net":   {"Сеть", "Network"},
 		"web.metrics.chart_psi":   {"Давление (PSI)", "Pressure (PSI)"},
 		"web.metrics.parts":       {"Разделы", "Partitions"},

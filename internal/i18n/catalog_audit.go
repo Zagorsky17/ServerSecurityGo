@@ -130,7 +130,7 @@ func init() {
 		"web.audit.inventory_complete":   {"Инвентарь файлов: сбор начат {0}, завершён в пределах настроенной области.", "Filesystem inventory: collection started {0}, completed within the configured scope."},
 		"web.audit.inventory_incomplete": {"Инвентарь файлов: сбор начат {0}, данные неполные; отсутствие находок не подтверждает безопасность.", "Filesystem inventory: collection started {0}, data is incomplete; no findings does not establish safety."},
 		"web.audit.when":                 {"Полный аудит: {0} ({1} мс) · следующая: {2}", "Full audit: {0} ({1} ms) · next: {2}"},
-		"web.audit.score":                {"Пройдено {0} из {1} · опасно {2} · требует внимания {3} · советов {4} · не проверено {5}", "{0} of {1} passed · fail {2} · warning {3} · tips {4} · not checked {5}"},
+		"web.audit.score":                {"Пройдено {0} из {1} · опасно {2} · требует внимания {3} · советов {4} · не применимо {5} · неизвестно {6}", "{0} of {1} passed · fail {2} · warning {3} · tips {4} · N/A {5} · unknown {6}"},
 		"web.audit.empty":                {"Нет проверок по условиям фильтра", "No checks match the filter"},
 		"web.audit.started":              {"Аудит запущен", "Audit started"},
 		"web.audit.already":              {"Проверка уже выполняется", "A check is already running"},

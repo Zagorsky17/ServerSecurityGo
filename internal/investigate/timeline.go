@@ -59,7 +59,7 @@ func Timeline(snap *model.Snapshot, events []model.Event, recent *model.RecentRe
 		if e.Time.Before(since) {
 			continue
 		}
-		out = append(out, model.TimelineEvent{Time: e.Time, Kind: e.Type, Source: "events.jsonl", Detail: e.Details, Risk: e.Risk})
+		out = append(out, model.TimelineEvent{ProcessKey: e.Key, Time: e.Time, Kind: e.Type, Source: "events.jsonl", Detail: e.Details, Risk: e.Risk})
 	}
 	if snap != nil && snap.Auth != nil {
 		for _, e := range snap.Auth.Events {

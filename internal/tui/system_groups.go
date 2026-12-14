@@ -80,10 +80,14 @@ func (a *App) systemGroupFindings(g view.SystemGroup) []model.SystemFinding {
 
 func (a *App) systemGroupDetail(b *lb, g view.SystemGroup) {
 	f := a.system[g.Indices[0]]
-	b.header(a.tr("web.system.group", len(g.Indices)))
+	b.header(a.tr(g.Label(), len(g.Indices)))
 	b.para(f.Risk.String(), riskStyle(f.Risk.String()), 0)
-	b.kv(a.tr("tui.k.path"), g.Directory)
-	b.para(g.Owner, stNormal, 0)
+	if g.Rule != "" {
+		b.para(g.Rule, stNormal, 0)
+	} else {
+		b.kv(a.tr("tui.k.path"), g.Directory)
+		b.para(g.Owner, stNormal, 0)
+	}
 	b.para(a.tr("tui.system.open"), stDim, 0)
 	if f.Suppressed {
 		b.para(a.tr("tui.suppressed"), stWarn, 0)

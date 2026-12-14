@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 安装指定版本：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v0.1.1 bash
+curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/scripts/install.sh | SSG_VERSION=v1.2.0 bash
 ```
 
 安装脚本会执行以下操作：
@@ -98,29 +98,14 @@ systemctl daemon-reload
 serversecuritygo
 ```
 
-```
-╭ [1] Summary ─────────────────────────────╮╭ PID 3202 · bash ─────────────────────────────────────╮
-│ web-01 · Ubuntu 24.04 LTS · 6.8.0-147    ││  CRITICAL   102 pts · www-data · bash                │
-│ Scan 21:37:58 (56 ms) · every 30s · …    ││                                                      │
-│ CRIT 4  HIGH 1  MED 1  LOW 3             ││ Risk assessment                                      │
-╰──────────────────────────────────────────╯│   Result CRITICAL: 102 point(s), indicators: 4, …    │
-╭ [2] Suspicious (9) ──────────────────────╮│ Indicators                                           │
-│CRITICAL  3202 www-data bash     /usr/bin…││   ● Shell or interpreter I/O is connected to a netw… │
-│CRITICAL  3101 root     kworkerds /dev/sh…││       · /proc/3202/fd/0 → socket:[2002] tcp … 4444   │
-╰──────────────────────────────────────────╯│   ● Command line contains a reverse shell construct  │
-╭ [3] Processes (47) · risk ───────────────╮│ Command line  (y — copy, secrets are masked)         │
-╭ [4] Network (17) ────────────────────────╮│   bash -i                                            │
-╭ [5] Ports (9) ───────────────────────────╮│                                                      │
-╭ [6] Settings (32) ───────────────────────╮│                                                      │
-╭ [7] History (25) ────────────────────────╮│ Launch chain                                         │
-╭ [8] System (2) ──────────────────────────╮│   systemd(1) → nginx(720) → nginx(721) → sh(3201) →… │
-↑↓ select  1-8/Tab panels  Enter details  / filter  r scan  y copy  L русский  ? help  q quit
-```
+默认打开**服务器状态**。选中一行并按 `Enter` 查看详情。七个分区依次为概览、进程、网络、安全、资源、历史和扫描器。左侧显示当前分区的面板。面板编号取决于启用的数据源。用 `Tab` 访问第十个以后的面板。在 Web 面板中先选择分区，再选择标签页。带有 `#tab=metrics` 的链接仍可直接打开指标页。
 
-左侧有十个面板：概要、可疑进程、所有进程（列表或树形）、网络连接、开放端口、审计结果、历史、系统检查、服务器指标和网络负载。如果安装了 fail2ban，会在历史之前再出现一个面板 fail2ban，其后面板的编号随之顺延；若关闭了指标采集，则没有指标和网络负载面板。编号超过十的面板用 `Tab` 切换。右侧显示所选条目的详细信息：风险评分及其解释、带事实依据的指标、建议、命令行、启动链、套接字、打开的文件以及进程历史。按 `L` 可在英文和俄文之间切换界面语言。
+简洁、标准和详细视图均显示 HIGH 和 CRITICAL 计数及检查覆盖缺口。“HIGH 及以上”包含 CRITICAL。会话期间，可疑进程列表和全部进程列表分别保留筛选条件。重新排序后仍按进程标识符保留选择。进程从快照中消失时，界面会给出提示。
 
 | 按键 | 作用 |
 |---|---|
+| `[` / `]` | 上一个或下一个分区 |
+| `D` / `P` | 切换显示模式或资源配置 |
 | `1`…`9`、`0`（第十个面板）、`Tab` / `Shift+Tab` | 切换面板 |
 | `↑` `↓` / `j` `k`、`PgUp` `PgDn`、`g` `G` | 选择行；在详情中滚动 |
 | `Enter` / `→`、`Esc` / `←` | 进入详情并返回 |
@@ -173,7 +158,11 @@ ssh -L 8090:127.0.0.1:8090 root@<服务器 IP>
 
 ### 诊断摘要
 
-审计默认显示失败、警告、不可用检查和变更检查。选择 **All results（所有结果）** 可查看通过项和建议。系统摘要保留不完整检查及带有关联历史的发现；其他 INFO 项可通过 **Show all results, including INFO（显示所有结果，包括 INFO）** 查看。在 TUI 的审计和系统面板中，`i` 切换完整列表，搜索也包含详情。UFW 设置和读取限制显示在配置文件内容之前。
+扫描器分区显示 Linux 中应用进程的单核 CPU 使用率、常驻内存（RSS）、任务耗时、失败或不完整的检查以及上次写入事件日志的时间。计算 CPU 使用率需要间隔至少一秒的两次读数。根据相邻启动时间估算错过的周期，排队任务仍可稍后执行。本地会话将事件日志保存在内存中。
+
+时间线将进程标识符相同的事件分组。对缺少标识符的事件，同一分钟仅表示时间接近。展开分组即可查看原始记录。系统面板默认折叠常规 LOW 和 INFO 结果。按 `i` 或选择 **Show all results, including LOW and INFO** 查看全部结果。
+
+审计默认显示失败、警告、不可用检查和变更检查。选择 **All results（所有结果）** 可查看通过项和建议。系统摘要保留不完整检查及带有关联历史的发现；其他 INFO 项可通过 **Show all results, including LOW and INFO（显示所有结果，包括 LOW 和 INFO）** 查看。在 TUI 的审计和系统面板中，`i` 切换完整列表，搜索也包含详情。UFW 设置和读取限制显示在配置文件内容之前。
 
 失败登录记录按 IP、日志来源和认证方法分组，使用固定的 15 分钟 UTC 时间区间。计数表示日志记录数，而非唯一尝试次数：不同日志可能描述同一次尝试。成功登录以及缺少来源、IP 或时间的记录分别显示。展开 Web 分组或在 TUI 中选择分组即可查看全部事件；`Y` 将分组复制为 JSON 数组（单个事件仍为对象）。Web 分组详情默认显示最多 400 条记录，点击 **Show all（显示全部）** 可查看其余记录。API 和历史中的原始事件与发现均保留。
 
@@ -278,7 +267,7 @@ sshd 配置的解析方式与 sshd 本身一致：`Include` 就地展开，每�
 
 ### 服务器指标
 
-**指标**标签页（终端界面中的面板 `10`、`GET /api/metrics?range=1h|24h|30d`）回答“服务器为什么慢”这个问题：是你的进程、内存不足，还是主机商的原因。只有在服务开启指标采集（`SSG_METRICS_ENABLED=true`）时才会出现该板块。
+**指标**标签页（`GET /api/metrics?range=1h|24h|30d`）回答“服务器为什么慢”这个问题：是你的进程、内存不足，还是主机商的原因。只有在服务开启指标采集（`SSG_METRICS_ENABLED=true`）时才会出现该板块。
 
 一个独立的轻量 goroutine 每 `SSG_METRICS_INTERVAL`（默认 5 秒）采集一次，比进程扫描更频繁，否则半分钟的尖峰就看不到了：
 
@@ -286,6 +275,10 @@ sshd 配置的解析方式与 sshd 本身一致：`Include` 就地展开，每�
 - **平均负载** 1/5/15（相对核心数）与 **PSI 压力**（`/proc/pressure/*`，任务等待 CPU、内存或磁盘的时间占比）；在 4.20 之前的内核或 `psi=0` 时该部分不存在；
 - **内存与 swap**、**分区占用**（含 inode）、**磁盘 I/O**（MB/s 与设备繁忙度）、**网卡流量**（MB/s、包/秒、丢包）、**uptime**；
 - 全部来自 `/proc` 和 `statfs`：不执行任何外部命令，也没有任何外发连接。网络文件系统（NFS、CIFS、sshfs）不做测量：对不可达的服务器调用 `statfs` 会卡住，连指标 goroutine 一起卡死。
+
+所有时间窗口的“当前”列都使用最新读数。破折号表示数据缺失或过期。图表保留峰值和采样间断。磁盘读写速度（MB/s）与使用率（%）使用不同的刻度。在浏览器中使用 `Tab` 选中图表，再用方向键、`Home` 和 `End` 查看采样点。
+
+通用、VPN、Web 服务器、数据库和 Docker 配置决定优先显示的指标。过去一天内至少有 24 个完整的 15 分钟区间后，概览会显示当前值、各区间平均值的中位数及中间 80% 的范围。配置不会改变绝对告警阈值或信任列表。
 
 数据序列保存在内存中并逐级降采样：**1 小时**为每次采集、**24 小时**为每分钟、**30 天**（`SSG_METRICS_RETENTION`）为每 15 分钟。每个点同时保存平均值和最大值，因此短暂尖峰在聚合后不会消失（图上表现为线条上方的浅色填充）。聚合值每五分钟以及停止时写入 `/var/lib/serversecuritygo/metrics.json`，所以 24 小时和 30 天的图表能在服务重启后保留；原始采集值不会落盘。文件损坏不会影响启动：它会被移到 `.corrupt`，序列重新开始。
 
@@ -305,7 +298,7 @@ sshd 配置的解析方式与 sshd 本身一致：`Include` 就地展开，每�
 
 ### 网络负载与 DDoS 迹象
 
-**网络负载**标签页（终端界面中的面板 `11`、`GET /api/netload`）回答“服务器没有响应——是攻击还是应用本身？”这个问题。该板块与指标一同出现（`SSG_METRICS_ENABLED=true`）：内核计数器由同一个 goroutine 采集。
+**网络负载**标签页（`GET /api/netload`）回答“服务器没有响应——是攻击还是应用本身？”这个问题。该板块与指标一同出现（`SSG_METRICS_ENABLED=true`）：内核计数器由同一个 goroutine 采集。
 
 **边界。** 应用只做观察：不封禁地址、不修改防火墙规则、也不制造负载。它不含压力测试功能：发送请求洪流就等于做出攻击工具。更重要的是——**占满服务器上行链路的流量型攻击在服务器内部完全看不到**：服务器只能看到已经到达的部分。这类攻击只能由主机商或 CDN 拦截，应用会直接说明这一点，而不是承诺“防护”。
 
@@ -346,7 +339,7 @@ sshd 配置的解析方式与 sshd 本身一致：`Include` 就地展开，每�
 
 在 TUI 中，UFW 的第一项是 **Ports and rules summary（端口与规则汇总）**：显示保存的状态、主要策略、监听及发布端口的地址和进程，以及按文件顺序列出的 IPv4/IPv6 用户规则声明。汇总不受“端口”筛选条件影响；UFW 筛选仅作用于源文件列表。Enter 切换到详情滚动，`Y` 将 UFW 和端口数据复制为 JSON。汇总最多显示 100 个端口和 100 条声明，超出时明确提示。before/after 规则及无 tuple 的手写规则仍可在源文件中查看；监听端口本身不代表外部网络可达。
 
-**UFW** 位于 fail2ban 后面（未安装 fail2ban 时位于审计后面）。显示已保存的入站、出站和转发策略、IPv6、日志、应用程序配置、conntrack 模块及 sysctl 文件。可以查看 `ufw.conf`、`/etc/default/ufw`、`before/user/after.rules` 及其 IPv6 版本、`before/after.init`、`sysctl.conf`、`IPT_SYSCTL` 指定的文件和 `applications.d` 配置的完整内容。TUI 中选择文件后按 Enter 滚动详情；`/` 按路径和内容过滤，`y` 复制路径，`Y` 复制 JSON。网页中展开文件即可。API 为 `GET /api/ufw`，采用与其他接口相同的授权机制。
+在**网络**分区打开 **UFW**。显示已保存的入站、出站和转发策略、IPv6、日志、应用程序配置、conntrack 模块及 sysctl 文件。可以查看 `ufw.conf`、`/etc/default/ufw`、`before/user/after.rules` 及其 IPv6 版本、`before/after.init`、`sysctl.conf`、`IPT_SYSCTL` 指定的文件和 `applications.d` 配置的完整内容。TUI 中选择文件后按 Enter 滚动详情；`/` 按路径和内容过滤，`y` 复制路径，`Y` 复制 JSON。网页中展开文件即可。API 为 `GET /api/ufw`，采用与其他接口相同的授权机制。
 
 这里展示磁盘上的配置，文件修改可能尚未生效；不验证内核当前规则或 Docker 的第三方规则。读取时不执行命令，每个文件限制 1 MiB，总计 4 MiB，应用配置最多 1000 个；读取错误、超限和必需文件缺失会明确显示。缺失设置不会被假定的默认值代替。[UFW 处理顺序](https://manpages.ubuntu.com/manpages/noble/man8/ufw-framework.8.html) 为 before → user → after，IPv4 和 IPv6 分别处理。
 
@@ -572,7 +565,7 @@ server {
 
 ```bash
 /opt/serversecuritygo/scripts/update.sh            # 更新到最新发布版
-/opt/serversecuritygo/scripts/update.sh v0.2.0     # 更新到指定版本
+/opt/serversecuritygo/scripts/update.sh v1.2.0     # 更新到指定版本
 /opt/serversecuritygo/scripts/rollback.sh          # 回到上次更新之前的版本
 /opt/serversecuritygo/scripts/logs.sh              # 日志（最后 100 行，然后持续跟踪）
 /opt/serversecuritygo/scripts/logs.sh -p warning --since today
@@ -808,7 +801,7 @@ serversecuritygo baseline accept --ports
 
 快照保存在 `SSG_DATA_DIR/baselines`，目录权限 700、文件权限 600，命名快照禁止覆盖。保存及与 `now` 比较会等待有界文件扫描。内容包括本地用户/组、公网监听端口及其进程文件、保存的 systemd 单元/服务、SUID/SGID、capabilities、默认 authorized_keys 指纹、模块名称、选定关键程序的哈希及审计状态。不保存密码哈希、密钥材料、密钥注释或单元内容。比较要求相同 machine-id，且仅比较完整、范围一致的部分；不可读数据不会产生虚假的删除结论。这是分时采集的观察结果，不是原子快照或独立的主机可信证明。
 
-安装创建 `installation`；升级后的服务在首次获得清单且该快照不存在时创建它。每周自动保存快照，保留最近 12 个，手动命名快照不删除。Web/TUI 的“Changes”和 `/api/changes` 每小时更新，使用最新文件清单（通常可滞后六小时）。七天视图使用截止点之前最近的快照，并显示实际比较时间；历史不足时显示缺失信息。
+如果 `installation` 不存在，服务会在首次获得清单时创建它。安装程序仅显示手动创建快照的命令。每周自动保存快照，保留最近 12 个，手动命名快照不删除。Web/TUI 的“Changes”和 `/api/changes` 每小时更新，使用最新文件清单（通常可滞后六小时）。七天视图使用截止点之前最近的快照，并显示实际比较时间；历史不足时显示缺失信息。
 
 完整的初始公网端口清单确定预期的协议、地址、端口和进程文件组合。新组合触发 HIGH `new_public_listener` 与 `listen` 事件。审核后执行 `baseline accept --ports` 仅更新预期清单，服务一分钟内加载；必须拥有完整套接字表和已知进程文件。无法确定所有者的 Docker 发布端口等情况会阻止接受。此操作不修改防火墙，也不抑制其他发现。
 
@@ -851,11 +844,13 @@ SARIF 2.1.0 是 `scan`、`audit`、`triage` 的本地导出，包含规则 ID、
 
 ### 文件发现分组
 
-“System”部分按目录和 UID/GID 将重复的 `fs_unowned` 发现分组。此标识表示 UID 或 GID 未出现在本地 `/etc/passwd` 和 `/etc/group` 中，不表示文件没有软件包归属，也不能单独证明系统已被入侵。分组目录最多取父路径的前三层，例如 `/usr/local/include/node/a.h` 归入 `/usr/local/include`。不同风险级别和抑制状态分别显示；单条记录、无法识别的证据格式及其他发现类型仍保留独立行。
+“System”部分按目录和 UID/GID 将重复的 `fs_unowned` 发现分组。此标识表示 UID 或 GID 未出现在本地 `/etc/passwd` 和 `/etc/group` 中，不表示文件没有软件包归属，也不能单独证明系统已被入侵。分组目录最多取父路径的前三层，例如 `/usr/local/include/node/a.h` 归入 `/usr/local/include`。不同风险级别和抑制状态分别显示。
+
+规则、风险等级、抑制状态及审查优先级均相同的重复 MEDIUM 或 LOW 结果也可合并显示。HIGH、CRITICAL 和不完整的检查保持独立。规则组的 `rule` 表示规则标识符，`indices` 指向原始记录。
 
 在网页中点击组标题查看原始发现，通过表格上方的按钮返回分组。在 TUI 中按 Enter 打开文件列表，再按 Enter 查看所选文件详情；在文件列表按左箭头或 Esc 返回分组。`/` 搜索所有原始路径、发现 ID、风险级别和证据，包括 UID/GID。`y` 复制分组目录或所选文件路径，`Y` 复制该组或单条发现的 JSON；可复制的数据量受终端剪贴板容量限制。数据刷新时，只要该组仍存在，就保留当前打开的组。
 
-分组仅改变显示方式，原始发现、历史、风险评级和 CLI 报告均保留。`GET /api/system` 的 `findings` 数组仍包含全部发现；新增 `groups` 数组包含 `key`（不透明标识）、`directory`、`owner` 和 `indices`，其中索引从零开始，指向同一响应中的 `findings`。TUI 连接旧服务时也能生成分组；网页在缺少 `groups` 时显示原有列表。
+分组仅改变显示方式，原始发现、历史、风险评级和 CLI 报告均保留。`GET /api/system` 的 `findings` 数组仍包含全部发现；新增 `groups` 数组包含 `key`（不透明标识）、`rule`（按规则分组时）、`directory`、`owner` 和 `indices`，其中索引从零开始，指向同一响应中的 `findings`。TUI 连接旧服务时也能生成分组；网页在缺少 `groups` 时显示原有列表。
 
 ### 大型报告刷新
 

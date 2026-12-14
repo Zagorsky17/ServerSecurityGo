@@ -10,6 +10,7 @@ import (
 
 // SystemGroup ссылается на исходные находки; данные и их уровни не изменяются.
 type SystemGroup struct {
+	Rule      string `json:"rule,omitempty"`
 	Key       string `json:"key"`
 	Directory string `json:"directory"`
 	Owner     string `json:"owner"`
@@ -20,7 +21,18 @@ func GroupSystem(findings []model.SystemFinding) []SystemGroup {
 	groups := []SystemGroup{}
 	byKey := map[string]int{}
 	for i, f := range findings {
-		if f.ID != "fs_unowned" || len(f.Evidence) != 1 || !path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path {
+		if f.ID != "fs_unowned" && f.ID != "" && (f.Risk == model.RiskMedium || f.Risk == model.RiskLow) && !f.Incomplete() {
+			key := fmt.Sprintf("rule\x00%s\x00%d\x00%t\x00%t", f.ID, f.Risk, f.Suppressed, f.ReviewFirst)
+			n, ok := byKey[key]
+			if !ok {
+				n = len(groups)
+				byKey[key] = n
+				groups = append(groups, SystemGroup{Key: key, Rule: f.ID})
+			}
+			groups[n].Indices = append(groups[n].Indices, i)
+			continue
+		}
+		if f.Risk >= model.RiskHigh || f.ID != "fs_unowned" || len(f.Evidence) != 1 || !path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path {
 			continue
 		}
 		e := f.Evidence[0]
@@ -52,4 +64,11 @@ func GroupSystem(findings []model.SystemFinding) []SystemGroup {
 		}
 	}
 	return result
+}
+
+func (g SystemGroup) Label() string {
+	if g.Rule != "" {
+		return "tui.dashboard.repeat"
+	}
+	return "web.system.group"
 }

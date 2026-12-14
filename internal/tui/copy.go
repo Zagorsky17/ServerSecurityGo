@@ -309,6 +309,7 @@ func (a *App) showPlain() {
 
 // leavePlain возвращает интерфейс после текстового режима.
 func (a *App) leavePlain() {
+	a.scr = nil
 	a.plain = false
 	seq := "\x1b[?1049h\x1b[?25l"
 	if !a.mouseOff {
