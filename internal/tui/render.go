@@ -9,6 +9,7 @@ import (
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/detect"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/metrics"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/netload"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/view"
@@ -101,6 +102,9 @@ func (a *App) layoutLeft(lw, contentH int) {
 	a.rects[pStatus] = rect{0, 0, lw, statusH}
 	avail := contentH - statusH
 	small := min(max(avail/(folded+3), 3), 7)
+	if a.data != nil && a.data.partial {
+		small = 1
+	}
 	big := avail - small*folded
 	if big < bigMin {
 		small = max(1, min(3, (avail-bigMin)/folded))
@@ -109,10 +113,10 @@ func (a *App) layoutLeft(lw, contentH int) {
 	y := statusH
 	for i, p := range lists {
 		h := small
-		if p == a.expanded {
+		if p == a.expanded && a.focus != pStatus {
 			h = big
 		}
-		if i == len(lists)-1 {
+		if i == len(lists)-1 && a.focus != pStatus {
 			h = contentH - y // остаток — последней панели
 		}
 		a.rects[p] = rect{0, y, lw, h}
@@ -185,6 +189,9 @@ func secs(f float64) string {
 // ---------------------------------------------------------------------
 
 func (a *App) listTitle(p panelID) string {
+	if a.data != nil && a.data.partial && a.data.panel != p {
+		return fmt.Sprintf("[%d] %s", a.panelNum(p), a.panelTitle(p))
+	}
 	t := fmt.Sprintf("[%d] %s (%d)", a.panelNum(p), a.panelTitle(p), a.count(p))
 	if p == pProcs {
 		if a.treeMode {
@@ -212,6 +219,10 @@ func (a *App) drawList(p panelID, r rect) {
 		return
 	}
 	s.Box(r.x, r.y, r.w, r.h, a.listTitle(p), active)
+	if a.data != nil && a.data.partial && a.data.panel != p {
+		a.headers[p] = 0
+		return
+	}
 	iw := r.w - 2
 	ih := r.h - 2
 	if ih <= 0 {
@@ -532,7 +543,7 @@ func (a *App) row(p panelID, i, w int) []seg {
 		}
 		return []seg{
 			{fit(m.Name, 30) + " ", stNormal},
-			{fitLeft(fmtMetric(m.Now), 8) + "  ", nowSt},
+			{fitLeft(a.metricNow(m), 8) + "  ", nowSt},
 			{fitLeft(fmtMetric(m.Avg), 8) + "  ", stDim},
 			{fitLeft(fmtMetric(m.Max), 8), stDim},
 		}
@@ -1573,23 +1584,26 @@ func (a *App) overview(b *lb) {
 	b.header(a.tr("tui.h.source"))
 	b.kv(a.tr("tui.k.source"), a.txt(a.src.Describe()))
 	b.kv(a.tr("tui.k.last_scan"), fmtTime(st.Time)+" "+a.tr("tui.ms", st.DurationMs))
+	if st.Journal.Enabled {
+		b.kv(a.tr("journal.last"), fmtTime(st.Journal.LastWrite))
+	}
 	b.kv(a.tr("tui.k.refresh"), a.tr("tui.every", a.refresh.String())+a.pausedText())
 	b.kv(a.tr("tui.k.lang"), a.tr("tui.lang_name"))
 	b.header(a.tr("tui.h.risks"))
 	for _, rk := range []string{"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"} {
 		b.add(seg{"  " + fit(rk, 10), riskStyle(rk)}, seg{strconv.Itoa(st.Stats.ByRisk[rk]), stNormal})
 	}
-	if av := a.data.Audit; av != nil && av.Enabled && av.Ready {
+	if av := st.Audit; av.Enabled && av.Ready {
 		b.header(a.tr("tui.panel.audit"))
 		st := stOK
-		if av.Summary.Fail > 0 {
+		if av.Fail > 0 {
 			st = riskStyle("CRITICAL")
-		} else if av.Summary.Warn > 0 {
+		} else if av.Warn > 0 {
 			st = stWarn
 		}
-		b.para(a.tr("web.audit.score", av.Passed, av.Total, av.Summary.Fail, av.Summary.Warn, av.Summary.Info, av.Summary.NA+av.Summary.Unknown), st, 2)
+		b.para(a.tr("web.audit.score", av.Pass, av.Pass+av.Fail+av.Warn, av.Fail, av.Warn, av.Info, av.NA+av.Unknown), st, 2)
 	}
-	if x := a.data.Exposure; x != nil {
+	if x := st.Ports; x != nil {
 		b.header(a.tr("tui.h.exposure"))
 		pst := stNormal
 		if st.Stats.DangerousPorts > 0 {
@@ -1608,47 +1622,47 @@ func (a *App) overview(b *lb) {
 		}
 	}
 	if br := st.Metrics; br != nil && br.Ready {
+		value := func(k string, v float64) string {
+			if br.Stale || slices.Contains(br.Missing, k) {
+				return "—"
+			}
+			return fmtMetric(v)
+		}
 		// Две строки вместо графиков: подробности — на панели «Метрики».
 		b.header(a.tr("tui.h.resources"))
-		cpu, cst := a.tr("tui.resources.cpu", fmtMetric(br.CPU), fmtMetric(br.Load1), br.NumCPU), stNormal
+		cpu, cst := a.tr("tui.resources.cpu", value(metrics.KeyCPU, br.CPU), value(metrics.KeyLoad1, br.Load1), br.NumCPU), stNormal
 		if br.VM {
-			cpu += " · " + a.tr("tui.resources.steal", fmtMetric(br.Steal))
+			cpu += " · " + a.tr("tui.resources.steal", value(metrics.KeySteal, br.Steal))
 			if br.StealOver {
 				cst = stWarn
 			}
 		}
 		b.add(seg{"  " + cpu, cst})
-		mem, mst := a.tr("tui.resources.mem", fmtMetric(br.Mem), fmtMetric(br.Swap)), stNormal
+		mem, mst := a.tr("tui.resources.mem", value(metrics.KeyMem, br.Mem), value(metrics.KeySwap, br.Swap)), stNormal
 		if br.DiskPoint != "" {
-			mem += " · " + a.tr("tui.resources.disk", br.DiskPoint, fmtMetric(br.DiskPct))
+			mem += " · " + a.tr("tui.resources.disk", br.DiskPoint, value(metrics.KeyDiskFull, br.DiskPct))
 			if br.DiskOver {
 				mst = stWarn
 			}
 		}
 		b.add(seg{"  " + mem, mst})
 		// Сеть одной строкой: подробности — на панели «Сетевая нагрузка».
-		if nv := a.data.Net; nv != nil && nv.Ready && nv.NetLoadReport != nil {
-			r := nv.NetLoadReport
-			half, conns := 0, 0
-			for _, p := range r.Listen {
-				half += p.HalfOpen
-				conns += p.Established
-			}
-			line, nst := a.tr("tui.net.summary", conns, half), stNormal
-			if n := len(r.Active); n > 0 {
+		if r := st.Net; r != nil {
+			line, nst := a.tr("tui.net.summary", r.Conns, r.HalfOpen), stNormal
+			if n := r.Alerts; n > 0 {
 				line += " · " + a.tr("tui.net.alerts", n)
 				nst = stWarn
-				if slices.Contains(r.Active, netload.IDSuspected) {
+				if r.Suspected {
 					nst = riskStyle("HIGH")
 				}
 			}
 			b.add(seg{"  " + line, nst})
 		}
 	}
-	if f := a.data.Fail2ban; f != nil && f.Installed {
+	if f := st.Fail2ban; f != nil && f.Installed {
 		b.header("fail2ban")
 		if f.Running {
-			b.para(a.tr("tui.f2b.summary", len(f.Bans), f.Found24h, f.Bans24h), stNormal, 2)
+			b.para(a.tr("tui.f2b.summary", f.Banned, f.Found24h, f.Bans24h), stNormal, 2)
 		} else {
 			b.para(a.tr("web.f2b.stopped"), riskStyle("CRITICAL"), 2)
 		}
@@ -1659,12 +1673,24 @@ func (a *App) overview(b *lb) {
 			b.para("⚠ "+a.txt(w), stWarn, 2)
 		}
 	}
+	if len(st.Sources) > 0 {
+		b.header(a.tr("tui.source.checked"))
+		for _, x := range st.Sources {
+			b.kv(a.txt(x.Name), fmtTime(x.Time))
+		}
+	}
 	b.header(a.tr("tui.h.quickstart"))
 	b.para(a.tr("tui.quickstart"), stNormal, 2)
 }
 
-// metricsHeader — строка состояния панели «Метрики»: время замера,
-// окно и пометки о виртуальной машине, контейнере и PSI.
+func (a *App) metricNow(m metricRow) string {
+	mv := a.data.Metrics
+	if mv == nil || mv.Now == nil || mv.Stale || slices.Contains(mv.Now.Missing, m.Key) {
+		return "—"
+	}
+	return fmtMetric(m.Now)
+}
+
 func (a *App) metricsHeader(b *lb) {
 	mv := a.data.Metrics
 	if mv == nil {
@@ -1674,6 +1700,12 @@ func (a *App) metricsHeader(b *lb) {
 	when := "—"
 	if mv.Now != nil {
 		when = fmtTime(mv.Now.Time)
+		if mv.Stale {
+			b.para(a.tr("web.data_stale"), stWarn, 0)
+		}
+		if len(mv.Now.Missing) > 0 {
+			b.para(a.tr("warn.metric_missing", strings.Join(mv.Now.Missing, ", ")), stWarn, 0)
+		}
 	}
 	b.add(seg{a.tr("tui.metrics.when", when, a.rangeName(mv.Range)), stDim})
 	switch {
@@ -1699,7 +1731,7 @@ func (a *App) metricDetail(b *lb, m metricRow) {
 	}
 	width := max(b.w-4, 10)
 	b.add(seg{"  " + spark(vals, width), stOK})
-	b.kv(a.tr("web.metrics.now"), fmtMetric(m.Now))
+	b.kv(a.tr("web.metrics.now"), a.metricNow(m))
 	b.kv(a.tr("web.metrics.avg"), fmtMetric(m.Avg))
 	b.kv(a.tr("web.metrics.max"), fmtMetric(m.Max))
 	mv := a.data.Metrics
@@ -1764,6 +1796,8 @@ func (a *App) netHeader(b *lb) {
 			st = riskStyle("HIGH")
 		}
 		b.para(a.tr("web.netload.alerts", strings.Join(r.Active, ", ")), st, 0)
+	} else if r.Incomplete {
+		b.para(a.tr("web.overview.incomplete"), stWarn, 0)
 	} else {
 		b.para(a.tr("web.netload.ok"), stOK, 0)
 	}
@@ -1832,7 +1866,11 @@ func (a *App) netOverview(b *lb) {
 		{"tui.m.net_estab", float64(c.CurrEstab)},
 		{"tui.m.net_orphan", float64(c.TCPOrphan)},
 	} {
-		b.kv(a.tr(row.key), fmtMetric(row.val))
+		v := fmtMetric(row.val)
+		if slices.Contains(c.Missing, strings.TrimPrefix(row.key, "tui.m.")) || a.data.Status.Metrics != nil && a.data.Status.Metrics.Stale {
+			v = "—"
+		}
+		b.kv(a.tr(row.key), v)
 	}
 	if ct := r.Conntrack; ct != nil {
 		st := stNormal

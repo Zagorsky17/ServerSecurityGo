@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -134,4 +135,47 @@ func TestRemoteAuditCacheRefreshesWithoutFullAudit(t *testing.T) {
 	if requests.Load() != 3 {
 		t.Fatal("legacy cache broken")
 	}
+}
+
+func TestRemoteActivePanel(t *testing.T) {
+	var status, processes, other atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/status":
+			status.Add(1)
+			json.NewEncoder(w).Encode(view.Status{Ready: true, Seq: 1, Panels: &view.Panels{Logins: true}})
+		case "/api/processes":
+			processes.Add(1)
+			io.WriteString(w, "{}")
+		case "/api/logins":
+			io.WriteString(w, "{}")
+		default:
+			other.Add(1)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	client := server.Client()
+	tr := client.Transport
+	client.Transport = redirectTransport{tr, strings.TrimPrefix(server.URL, "http://")}
+	src := &RemoteSource{client: client}
+	a := New(Options{Source: src, Out: io.Discard})
+	a.load()
+	a.load()
+	a.focusPanel(pStatus)
+	a.focusPanel(pAuth)
+	if a.err != nil || a.data.panel != pAuth || status.Load() != 4 || processes.Load() != 1 || other.Load() != 0 {
+		t.Fatalf("requests %d %d %d, error %v", status.Load(), processes.Load(), other.Load(), a.err)
+	}
+}
+
+type redirectTransport struct {
+	http.RoundTripper
+	host string
+}
+
+func (t redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.URL.Host = t.host
+	return t.RoundTripper.RoundTrip(r)
 }

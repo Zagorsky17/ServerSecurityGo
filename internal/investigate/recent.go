@@ -13,6 +13,7 @@ import (
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
 )
 
@@ -29,6 +30,10 @@ func Walk(ctx context.Context, root *os.Root, roots []string, max int, fn func(s
 			return
 		}
 		count++
+		if count%256 == 0 && pace.Pause(ctx, 10*time.Millisecond) != nil {
+			complete = false
+			return
+		}
 		fi, e := root.Lstat(p)
 		if e != nil {
 			if !os.IsNotExist(e) {

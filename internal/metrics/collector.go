@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -104,6 +105,7 @@ type Collector struct {
 	findings []model.SystemFinding
 	holds    map[string]time.Time
 	oomSeen  uint64
+	oomKnown bool
 	oomAt    time.Time
 	saved    time.Time
 	dirty    bool
@@ -152,8 +154,10 @@ func (c *Collector) Interval() time.Duration { return c.opt.Interval }
 // Run снимает метрики сразу и затем по интервалу до отмены ctx; при
 // остановке агрегаты сохраняются.
 func (c *Collector) Run(ctx context.Context) {
-	if _, err := c.Collect(time.Now()); err != nil {
-		c.opt.Logger.Warn(i18n.S("log.metrics_error"), "err", err)
+	if c.Sample() == nil {
+		if _, err := c.Collect(time.Now()); err != nil {
+			c.opt.Logger.Warn(i18n.S("log.metrics_error"), "err", err)
+		}
 	}
 	t := time.NewTicker(c.opt.Interval)
 	defer t.Stop()
@@ -194,6 +198,9 @@ func (c *Collector) Collect(now time.Time) (*Sample, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if r.time.Sub(c.prev.time) > 3*c.opt.Interval {
+		clear(c.holds)
+	}
 	s := c.sample(r)
 	c.last = s
 	c.prev = r
@@ -205,7 +212,19 @@ func (c *Collector) Collect(now time.Time) (*Sample, error) {
 		}
 		ms.add(now, v)
 	}
-	for k, v := range s.values() {
+	values := s.values()
+	if extra != nil {
+		for k := range c.series {
+			if _, ok := values[k]; ok {
+				continue
+			}
+			if _, ok := extra[k]; !ok && !slices.Contains(s.Missing, k) {
+				s.Missing = append(s.Missing, k)
+			}
+		}
+		sort.Strings(s.Missing)
+	}
+	for k, v := range values {
 		add(k, v)
 	}
 	for k, v := range extra {
@@ -247,7 +266,10 @@ func (c *Collector) sample(r raw) *Sample {
 		prevDisks[d.Name] = d
 	}
 	for _, d := range r.disks {
-		p := prevDisks[d.Name]
+		p, ok := prevDisks[d.Name]
+		if dt <= 0 || !ok && !s.Average {
+			continue
+		}
 		// Сектор в diskstats всегда 512 байт, независимо от размера
 		// блока файловой системы.
 		rd := DiskRate{Name: d.Name,
@@ -262,14 +284,26 @@ func (c *Collector) sample(r raw) *Sample {
 		prevNets[n.Name] = n
 	}
 	for _, n := range r.nets {
-		p := prevNets[n.Name]
+		p, ok := prevNets[n.Name]
+		if dt <= 0 || !ok && !s.Average {
+			continue
+		}
 		s.Nets = append(s.Nets, NetRate{Name: n.Name,
 			RxMBs: rate(n.RxBytes, p.RxBytes, dt) / (1 << 20), TxMBs: rate(n.TxBytes, p.TxBytes, dt) / (1 << 20),
 			RxPPS: rate(n.RxPackets, p.RxPackets, dt), TxPPS: rate(n.TxPackets, p.TxPackets, dt),
 			RxDrops: rate(n.RxDrop, p.RxDrop, dt), RxErrors: rate(n.RxErrs, p.RxErrs, dt)})
 	}
+	if len(s.Disks) == 0 {
+		s.Missing = append(s.Missing, KeyDiskRead, KeyDiskWrite, KeyDiskBusy)
+	}
+	if len(s.Nets) == 0 {
+		s.Missing = append(s.Missing, KeyNetRx, KeyNetTx, KeyPPSIn, KeyPPSOut)
+	}
+	var memOK, swapOK, loadOK bool
 	if data, err := readProc(c.procPath("meminfo")); err == nil {
 		m := ParseMeminfo(data)
+		memOK = m.Total > 0 && m.availableKnown && m.Available <= m.Total
+		swapOK = m.swapKnown && (m.SwapTotal == 0 || m.swapFreeKnown && m.SwapFree <= m.SwapTotal)
 		s.Mem = MemUsage{Total: m.Total * 1024, Available: m.Available * 1024, Cached: m.Cached * 1024,
 			SwapTotal: m.SwapTotal * 1024}
 		if m.Total >= m.Available {
@@ -282,13 +316,34 @@ func (c *Collector) sample(r raw) *Sample {
 		s.Mem.SwapPct = pct(s.Mem.SwapUsed, s.Mem.SwapTotal)
 	}
 	if data, err := readProc(c.procPath("loadavg")); err == nil {
-		s.Load, _ = ParseLoadAvg(data)
+		s.Load, loadOK = ParseLoadAvg(data)
+	}
+	if !loadOK {
+		s.Missing = append(s.Missing, KeyLoad1)
+	}
+	if !memOK {
+		s.Missing = append(s.Missing, KeyMem)
+		s.Mem.Percent = 0
+	}
+	if !swapOK {
+		s.Missing = append(s.Missing, KeySwap, KeySwapUsed)
+		s.Mem.SwapUsed = 0
+		s.Mem.SwapPct = 0
 	}
 	if data, err := readProc(c.procPath("vmstat")); err == nil {
-		s.OOMKills, _ = ParseKeyValue(data, "oom_kill")
+		s.OOMKills, s.OOMKnown = ParseKeyValue(data, "oom_kill")
 	}
-	s.PSI = c.readPSI()
+	if !s.OOMKnown {
+		s.Missing = append(s.Missing, "oom_kill")
+	}
+	s.PSI = c.readPSI(s)
 	s.Parts = c.partitions()
+	if len(s.Parts) == 0 {
+		s.Missing = append(s.Missing, KeyDiskFull)
+	}
+	if r.uptime <= 0 {
+		s.Missing = append(s.Missing, "uptime")
+	}
 	s.VM = c.isVM(r.cpu)
 	s.Container = c.inContainer()
 	return s
@@ -377,10 +432,11 @@ func (c *Collector) check(s *Sample) []model.SystemFinding {
 	}
 	// Счётчик oom_kill только растёт; первое чтение — отсчёт, а не
 	// событие: процессы могли убиваться до запуска службы.
-	if c.oomSeen == 0 && c.oomAt.IsZero() {
-		c.oomSeen = s.OOMKills
-	} else if s.OOMKills > c.oomSeen {
-		c.oomSeen, c.oomAt = s.OOMKills, now
+	if s.OOMKnown {
+		if c.oomKnown && s.OOMKills > c.oomSeen {
+			c.oomAt = now
+		}
+		c.oomSeen, c.oomKnown = s.OOMKills, true
 	}
 	if !c.oomAt.IsZero() && now.Sub(c.oomAt) < oomWindow {
 		add("oom_recent", model.RiskLow, "memory.oom",
@@ -457,6 +513,7 @@ func (c *Collector) Sample() *Sample {
 
 // View — ответ /api/metrics: текущие значения и ряды окна.
 type View struct {
+	Stale       bool               `json:"stale"`
 	Enabled     bool               `json:"enabled"`
 	Ready       bool               `json:"ready"`
 	Range       string             `json:"range"`
@@ -487,6 +544,7 @@ func (c *Collector) View(rng string) View {
 	}
 	sort.Strings(v.Alerts)
 	if c.last != nil {
+		v.Stale = time.Since(c.last.Time) > 3*c.opt.Interval
 		v.Ready, v.VM, v.Container, v.PSI = true, c.last.VM, c.last.Container, c.last.PSI != nil
 	}
 	return v
@@ -494,6 +552,8 @@ func (c *Collector) View(rng string) View {
 
 // Brief — метрики для шапки и «Обзора»: текущие значения без рядов.
 type Brief struct {
+	Stale     bool      `json:"stale"`
+	Missing   []string  `json:"missing,omitempty"`
 	Ready     bool      `json:"ready"`
 	Time      time.Time `json:"time"`
 	CPU       float64   `json:"cpu"`
@@ -527,7 +587,7 @@ func (c *Collector) Brief() *Brief {
 	if s == nil {
 		return &Brief{}
 	}
-	b := &Brief{Ready: true, Time: s.Time, CPU: s.CPU.Busy, Steal: s.CPU.Steal, Load1: s.Load.One, NumCPU: s.NumCPU,
+	b := &Brief{Stale: time.Since(s.Time) > 3*c.opt.Interval, Missing: s.Missing, Ready: true, Time: s.Time, CPU: s.CPU.Busy, Steal: s.CPU.Steal, Load1: s.Load.One, NumCPU: s.NumCPU,
 		Mem: s.Mem.Percent, Swap: s.Mem.SwapPct, UptimeSec: s.UptimeSec, VM: s.VM, Container: s.Container,
 		Alerts: len(c.findings)}
 	for _, d := range s.Disks {
@@ -594,6 +654,9 @@ func (c *Collector) Save() {
 		err = writeFileAtomic(c.statePath(), data)
 	}
 	if err != nil {
+		c.mu.Lock()
+		c.dirty = true
+		c.mu.Unlock()
 		c.opt.Logger.Warn(i18n.S("log.metrics_save"), "err", err)
 	}
 }

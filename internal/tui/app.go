@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -275,12 +276,27 @@ func (a *App) Run() error {
 
 // load перечитывает данные из источника.
 func (a *App) load() {
-	d, err := a.src.Fetch()
+	var d *Data
+	var err error
+	if src, ok := a.src.(interface {
+		fetchPanel(panelID, *Data) (*Data, error)
+	}); ok {
+		d, err = src.fetchPanel(a.focus, a.data)
+	} else {
+		d, err = a.src.Fetch()
+	}
 	a.err = err
 	if err == nil {
+		reuse := a.data == d && d.partial
 		a.data = d
 		a.fetched = time.Now()
-		a.rebuild()
+		if d.partial && !slices.Contains(a.visible(), a.focus) {
+			a.focusPanel(pSusp)
+			return
+		}
+		if !reuse {
+			a.rebuild()
+		}
 	}
 }
 
@@ -306,6 +322,9 @@ func matches(filter string, fields ...string) bool {
 }
 
 func procMatches(l i18n.Lang, f string, p view.Summary) bool {
+	if f == "" {
+		return true
+	}
 	fields := []string{strconv.Itoa(p.PID), p.Name, p.User, p.Exe, p.Cmdline, p.Risk.String(), p.Container}
 	for _, port := range p.Ports {
 		fields = append(fields, strconv.Itoa(port))
@@ -320,18 +339,22 @@ func procMatches(l i18n.Lang, f string, p view.Summary) bool {
 // fail2ban есть, только если fail2ban установлен; без неё номера
 // остальных панелей сдвигаются, и клавиши 1…N всегда идут подряд.
 func (a *App) visible() []panelID {
+	var available view.Panels
+	if a.data != nil && a.data.partial {
+		available = *a.data.Status.Panels
+	}
 	out := make([]panelID, 0, nPanels)
 	for p := pStatus; p < nPanels; p++ {
-		if p == pAuth && (a.data == nil || a.data.Auth == nil) {
+		if p == pAuth && !available.Logins && (a.data == nil || a.data.Auth == nil) {
 			continue
 		}
-		if p == pLearning && (a.data == nil || a.data.Learning == nil) {
+		if p == pLearning && !available.Learning && (a.data == nil || a.data.Learning == nil) {
 			continue
 		}
-		if p == pChanges && (a.data == nil || a.data.Changes == nil) {
+		if p == pChanges && !available.Changes && (a.data == nil || a.data.Changes == nil) {
 			continue
 		}
-		if p == pTimeline && (a.data == nil || a.data.Timeline == nil) {
+		if p == pTimeline && !available.Timeline && (a.data == nil || a.data.Timeline == nil) {
 			continue
 		}
 		if p == pF2B && !a.hasF2B() {
@@ -350,12 +373,12 @@ func (a *App) visible() []panelID {
 
 // hasMetrics — служба собирает метрики (данные о них пришли).
 func (a *App) hasMetrics() bool {
-	return a.data != nil && a.data.Metrics != nil && a.data.Metrics.Enabled
+	return a.data != nil && (a.data.partial && a.data.Status.Metrics != nil || a.data.Metrics != nil && a.data.Metrics.Enabled)
 }
 
 // hasNet — служба наблюдает за сетевой нагрузкой.
 func (a *App) hasNet() bool {
-	return a.data != nil && a.data.Net != nil && a.data.Net.Enabled
+	return a.data != nil && (a.data.partial && a.data.Status.Net != nil || a.data.Net != nil && a.data.Net.Enabled)
 }
 
 // metricRow — строка панели «Метрики»: ряд, его текущее значение,
@@ -373,7 +396,7 @@ type metricRow struct {
 
 // hasF2B — fail2ban установлен (данные о нём пришли).
 func (a *App) hasF2B() bool {
-	return a.data != nil && a.data.Fail2ban != nil && a.data.Fail2ban.Installed
+	return a.data != nil && (a.data.partial && a.data.Status.Fail2ban != nil || a.data.Fail2ban != nil && a.data.Fail2ban.Installed)
 }
 
 // panelNum — номер панели на экране (и клавиша для перехода к ней).
@@ -412,7 +435,7 @@ func (a *App) rebuild() {
 	}
 	a.loginGroups = view.GroupLogins(a.logins)
 	for _, e := range a.data.Timeline {
-		if matches(a.lists[pTimeline].filter, e.Kind, e.Source, e.Detail.In(a.lang)) {
+		if a.lists[pTimeline].filter == "" || matches(a.lists[pTimeline].filter, e.Kind, e.Source, e.Detail.In(a.lang)) {
 			a.timeline = append(a.timeline, e)
 		}
 	}
@@ -422,45 +445,52 @@ func (a *App) rebuild() {
 	}
 
 	a.susp = a.susp[:0]
-	for _, p := range a.data.Procs {
-		if p.Risk >= model.RiskLow && procMatches(a.lang, a.lists[pSusp].filter, p) {
-			a.susp = append(a.susp, p)
-		}
-	}
-	sort.SliceStable(a.susp, func(i, j int) bool {
-		if a.susp[i].Risk != a.susp[j].Risk {
-			return a.susp[i].Risk > a.susp[j].Risk
-		}
-		return a.susp[i].Score > a.susp[j].Score
-	})
-
-	if a.treeMode {
-		a.buildTree()
-	} else {
-		a.procs, a.procPrefix = a.procs[:0], nil
+	if !a.data.partial || a.focus == pSusp {
 		for _, p := range a.data.Procs {
-			if (a.showKernel || !p.Kernel) && procMatches(a.lang, a.lists[pProcs].filter, p) {
-				a.procs = append(a.procs, p)
+			if p.Risk >= model.RiskLow && procMatches(a.lang, a.lists[pSusp].filter, p) {
+				a.susp = append(a.susp, p)
 			}
 		}
-		less := map[int]func(x, y view.Summary) bool{
-			0: func(x, y view.Summary) bool {
-				if x.Risk != y.Risk {
-					return x.Risk > y.Risk
-				}
-				return x.CPUPercent > y.CPUPercent
-			},
-			1: func(x, y view.Summary) bool { return x.CPUPercent > y.CPUPercent },
-			2: func(x, y view.Summary) bool { return x.RSSBytes > y.RSSBytes },
-			3: func(x, y view.Summary) bool { return x.PID < y.PID },
-			4: func(x, y view.Summary) bool { return strings.ToLower(x.Name) < strings.ToLower(y.Name) },
-		}[a.sortMode]
-		sort.SliceStable(a.procs, func(i, j int) bool { return less(a.procs[i], a.procs[j]) })
-	}
+		sort.SliceStable(a.susp, func(i, j int) bool {
+			if a.susp[i].Risk != a.susp[j].Risk {
+				return a.susp[i].Risk > a.susp[j].Risk
+			}
+			return a.susp[i].Score > a.susp[j].Score
+		})
 
+	}
+	if !a.data.partial || a.focus == pProcs {
+		if a.treeMode {
+			a.buildTree()
+		} else {
+			a.procs, a.procPrefix = a.procs[:0], nil
+			for _, p := range a.data.Procs {
+				if (a.showKernel || !p.Kernel) && procMatches(a.lang, a.lists[pProcs].filter, p) {
+					a.procs = append(a.procs, p)
+				}
+			}
+			less := map[int]func(x, y view.Summary) bool{
+				0: func(x, y view.Summary) bool {
+					if x.Risk != y.Risk {
+						return x.Risk > y.Risk
+					}
+					return x.CPUPercent > y.CPUPercent
+				},
+				1: func(x, y view.Summary) bool { return x.CPUPercent > y.CPUPercent },
+				2: func(x, y view.Summary) bool { return x.RSSBytes > y.RSSBytes },
+				3: func(x, y view.Summary) bool { return x.PID < y.PID },
+				4: func(x, y view.Summary) bool { return strings.ToLower(x.Name) < strings.ToLower(y.Name) },
+			}[a.sortMode]
+			sort.SliceStable(a.procs, func(i, j int) bool { return less(a.procs[i], a.procs[j]) })
+		}
+
+	} else {
+		a.procs = nil
+		a.procPrefix = nil
+	}
 	a.socks = a.socks[:0]
 	for _, s := range a.data.Sockets {
-		if matches(a.lists[pNet].filter, s.Proto, s.LocalAddr, strconv.Itoa(s.LocalPort), s.RemoteAddr, strconv.Itoa(s.RemotePort), s.State, s.ProcName, strconv.Itoa(s.PID), s.User) {
+		if a.lists[pNet].filter == "" || matches(a.lists[pNet].filter, s.Proto, s.LocalAddr, strconv.Itoa(s.LocalPort), s.RemoteAddr, strconv.Itoa(s.RemotePort), s.State, s.ProcName, strconv.Itoa(s.PID), s.User) {
 			a.socks = append(a.socks, s)
 		}
 	}
@@ -475,7 +505,7 @@ func (a *App) rebuild() {
 	a.checks = a.checks[:0]
 	if av := a.data.Audit; av != nil {
 		for _, c := range av.Checks {
-			if (a.showAuditDetails || a.lists[pAudit].filter != "" || view.AuditAttention(c)) && matches(a.lists[pAudit].filter, c.ID, c.Group, c.Status, a.txt(c.Title), c.Severity.String(), i18n.Join(" ", c.Evidence...).In(a.lang)) {
+			if (a.showAuditDetails || a.lists[pAudit].filter != "" || view.AuditAttention(c)) && (a.lists[pAudit].filter == "" || matches(a.lists[pAudit].filter, c.ID, c.Group, c.Status, a.txt(c.Title), c.Severity.String(), i18n.Join(" ", c.Evidence...).In(a.lang))) {
 				a.checks = append(a.checks, c)
 			}
 		}
@@ -508,25 +538,35 @@ func (a *App) rebuild() {
 	}
 	a.events = a.events[:0]
 	for _, e := range a.data.Events {
-		if matches(a.lists[pHist].filter, e.Type, eventName(a.lang, e.Type), strconv.Itoa(e.PID), e.Name, e.User, a.txt(e.Details), e.Risk.String()) {
+		if a.lists[pHist].filter == "" || matches(a.lists[pHist].filter, e.Type, eventName(a.lang, e.Type), strconv.Itoa(e.PID), e.Name, e.User, a.txt(e.Details), e.Risk.String()) {
 			a.events = append(a.events, e)
 		}
 	}
 	a.system = a.system[:0]
 	for _, f := range a.data.System {
+		if a.lists[pSys].filter == "" {
+			if a.showSystemInfo || !view.SystemDetailOnly(f) {
+				a.system = append(a.system, f)
+			}
+			continue
+		}
 		facts := ""
 		for _, e := range f.Evidence {
 			facts += " " + a.txt(e)
 		}
-		if (a.showSystemInfo || a.lists[pSys].filter != "" || !view.SystemDetailOnly(f)) && matches(a.lists[pSys].filter, a.txt(f.Title), f.Path, f.ID, f.Risk.String(), facts) {
+		if matches(a.lists[pSys].filter, a.txt(f.Title), f.Path, f.ID, f.Risk.String(), facts) {
 			a.system = append(a.system, f)
 		}
 	}
-	a.buildSystemRows()
+	if !a.data.partial || a.focus == pSys {
+		a.buildSystemRows()
+	}
 	a.buildMetrics()
 	a.buildNet()
 	for p := pSusp; p < nPanels; p++ {
-		a.clamp(p)
+		if !a.data.partial || a.focus == p {
+			a.clamp(p)
+		}
 	}
 }
 
@@ -951,6 +991,15 @@ func (a *App) focusPanel(p panelID) {
 	if p >= pSusp {
 		a.expanded = p
 	}
+	if a.data != nil && a.data.partial && a.data.panel != p {
+		a.load()
+		if a.err != nil {
+			a.focus = a.data.panel
+			if a.focus != pStatus {
+				a.expanded = a.focus
+			}
+		}
+	}
 }
 
 func (a *App) page() int {
@@ -1137,6 +1186,9 @@ func (a *App) selPort() (model.Exposure, bool) {
 // portMatches — фильтр панели «Порты»: адрес, порт, доступность,
 // сервис, процесс, контейнер, уровень.
 func (a *App) portMatches(e model.Exposure) bool {
+	if a.lists[pPorts].filter == "" {
+		return true
+	}
 	svc := ""
 	if e.Service != nil {
 		svc = e.Service.Name
@@ -1204,11 +1256,17 @@ func (a *App) selectedProc() (view.Summary, bool) {
 		}
 	case pNet:
 		if s, ok := a.selSocket(); ok && s.ProcKey != "" {
+			if a.data.partial {
+				return view.Summary{Key: s.ProcKey, PID: s.PID, Name: s.ProcName}, true
+			}
 			p, ok := a.byKey[s.ProcKey]
 			return p, ok
 		}
 	case pPorts:
 		if e, ok := a.selPort(); ok && e.ProcKey != "" {
+			if a.data.partial {
+				return view.Summary{Key: e.ProcKey, PID: e.PID, Name: e.ProcName}, true
+			}
 			p, ok := a.byKey[e.ProcKey]
 			return p, ok
 		}

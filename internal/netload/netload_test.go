@@ -502,3 +502,43 @@ func contains(list []string, v string) bool {
 	}
 	return false
 }
+
+func TestMissingSourceBreaksStreak(t *testing.T) {
+	m := New(Options{})
+	rep := &model.NetLoadReport{}
+	sources := []model.SourceLoad{{Addr: "192.0.2.1", Conns: 9999}}
+	m.checkConns(rep, sources, 0, 0, false)
+	m.checkConns(rep, nil, 0, 0, false)
+	if len(m.streak) != 0 {
+		t.Fatal("absent source retained")
+	}
+	if len(m.checkConns(rep, sources, 0, 0, false)) != 0 {
+		t.Fatal("nonconsecutive samples")
+	}
+	if len(m.checkConns(rep, sources, 0, 0, false)) == 0 {
+		t.Fatal("missing consecutive alert")
+	}
+}
+
+func TestCounterRecoveryNeedsTwoSamples(t *testing.T) {
+	root := fakeProc(t, counterFiles(1000))
+	m := New(Options{ProcRoot: root, Config: DefaultConfig()})
+	now := time.Now()
+	m.Sample(now, 0)
+	if err := os.Remove(filepath.Join(root, "net/netstat")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		if i == 2 {
+			write(t, root, counterFiles(2000))
+		}
+		points := m.Sample(now.Add(time.Duration(i)*time.Second), 1)
+		if _, ok := points[KeySynRate]; ok || m.counters.CookiesSent != 0 {
+			t.Fatal("false rate", points)
+		}
+	}
+	write(t, root, counterFiles(2001))
+	if got := m.Sample(now.Add(3*time.Second), 1)[KeySynRate]; got != 300 {
+		t.Fatal(got)
+	}
+}

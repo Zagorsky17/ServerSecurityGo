@@ -375,3 +375,55 @@ func TestSelfCheckHistoryPersistenceAndWriteFailure(t *testing.T) {
 		t.Fatal("event lost from memory on disk error")
 	}
 }
+
+func TestJournalRetriesRotationAndReportsDamage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(path, []byte("broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".1", 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(Options{Dir: dir, MaxEventsBytes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Record(time.Now(), nil, nil)
+	if j := s.Journal(); j.Invalid != 1 || j.PendingBytes == 0 || j.WriteError == "" {
+		t.Fatalf("missing warning %+v", j)
+	}
+	if err := os.Remove(path + ".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if j := s.Journal(); j.PendingBytes != 0 || j.WriteError != "" || j.LastWrite.IsZero() {
+		t.Fatal(j)
+	}
+	again, err := Open(Options{Dir: dir})
+	if err != nil || len(again.Events(0)) != 1 {
+		t.Fatalf("retry %v %v", again, err)
+	}
+}
+
+func TestJournalBoundedBacklog(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(s.eventsPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	e := model.Event{Time: time.Now(), Type: model.EvSystem, Name: strings.Repeat("x", 700000)}
+	for range 4 {
+		if s.RecordSelfCheck(e) == nil {
+			t.Fatal("write error lost")
+		}
+	}
+	if j := s.Journal(); j.Lost == 0 || j.PendingBytes > maxPending || j.PendingBytes == 0 {
+		t.Fatal(j)
+	}
+}

@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/Zagorsky17/ServerSecurityGo/main/sc
 安装脚本会执行以下操作：
 
 1. 将仓库克隆到 `/opt/serversecuritygo`。仓库是公开的，不需要 deploy key。
-2. 如果已安装 Go 1.27.4 或更高版本，则从源码构建二进制文件；否则从 [GitHub Releases](https://github.com/Zagorsky17/ServerSecurityGo/releases) 下载预编译的二进制文件并校验其 SHA256。服务器上不需要安装 Go。
+2. 如果已安装 Go 1.27.5 或更高版本，则从源码构建。使用[预编译版本](https://github.com/Zagorsky17/ServerSecurityGo/releases)需要支持 `gh attestation verify` 的 [GitHub CLI](https://cli.github.com/)。运行前，安装程序会校验 SHA-256 和签名的构建来源，核对仓库、发布工作流、标签及签出的提交。缺少 `provenance.json` 时验证失败。
 3. 根据 `.env.example` 创建 `/opt/serversecuritygo/.env`，权限为 `600`。
 4. 安装可选的 `serversecuritygo.service`，但不启用或启动服务。
 5. 创建链接 `/usr/local/bin/serversecuritygo`，这样一条命令即可打开界面。
@@ -336,7 +336,11 @@ sshd 配置的解析方式与 sshd 本身一致：`Include` 就地展开，每�
 
 **误报。** 对于 CDN 后面的站点，所有访客都来自 CDN 的地址——把这些网段写入 `SSG_NET_TRUSTED_NETS`，它们就不再被视为洪流来源（表格中标为受信）。私有网络和子网的阈值会自动提高到四倍。服务器的出站连接不会计入来源，与自身的连接同样不计。在指标不足六小时之前，相对阈值（“常态的 N 倍”）不生效。任何发现都可以用其 ID 通过白名单规则抑制。
 
-**保护扫描器自身。** 攻击期间 `/proc/net/tcp` 会增长到数十万行，因此每个网络命名空间的套接字数量受 `SSG_NET_MAX_SOCKETS` 限制（100 000，每个套接字约 200 字节）；超出部分会被跳过，并出现 `net_table_truncated`。按地址聚合的数据同样有大小上限。
+**网络检查范围。** 扫描器逐行读取网络表。所有网络命名空间共用每次扫描的 `SSG_NET_MAX_SOCKETS` 上限，默认保留 100,000 个套接字。优先保留监听中的 TCP 和未连接的 UDP 套接字。出现 `net_table_truncated` 表示部分套接字被跳过。表缺失、无法读取或格式错误时，报告会标记数据不完整。AF_PACKET 使用单独的上限。
+
+概览显示各数据源的最后采样时间。超过三个采样周期未更新时，数据会标记为过期。指标中的破折号表示采样不可用。日志写入失败时，最多在内存中缓存 2 MiB 事件，在下次扫描和停止时重试。状态中显示待写入字节数、损坏记录数及丢失记录数。退出时如果磁盘仍不可用，队列中的事件会丢失。
+
+完整模式依次执行后台扫描，CPU、内存或磁盘压力大时降低扫描速率。连接兼容服务时，终端按当前面板加载详情。浏览器隐藏标签页时暂停自动刷新。
 
 ### UFW 与 PID 扫描耗时
 
@@ -506,7 +510,7 @@ Docker 检查读取 `config.v2.json` 与 `hostconfig.json`，支持自定义 `da
 | `SSG_NET_CONN_PER_IP` | `200` | `net_conn_flood_ip` 的单地址连接数 |
 | `SSG_NET_SURGE_FACTOR` | `5` | 超过常态多少倍算作激增 |
 | `SSG_NET_TRUSTED_NETS` | — | 受信网络（CDN、代理）：不计为洪流来源 |
-| `SSG_NET_MAX_SOCKETS` | `100000` | 每个网络命名空间的套接字上限 |
+| `SSG_NET_MAX_SOCKETS` | `100000` | 所有网络命名空间共用的 TCP、UDP 和 Unix 套接字总数上限 |
 
 已退出进程的历史记录最多保留 4096 条，预算为 8 MiB（字符串及估算开销）。达到任一限制时删除最旧的已退出记录，并生成 `history_trimmed` 事件；活动进程仍会保留。Retention 是最长保留时间，不保证完整的历史深度。`state.json` 上限为 16 MiB：文件过大或不安全时启动将报错，原文件保持不变。移走该文件前请先备份。新命令行中的带引号赋值会被脱敏；已有数据和归档不会自动清理。
 
@@ -688,7 +692,7 @@ go run ./cmd/serversecuritygo demo         # 在浏览器中：http://127.0.0.1:
 SSG_TEST_SOAK_DURATION=20m go test ./internal/scanner -run '^TestDiagnosticStability$' -count=1 -timeout 25m -v
 ```
 
-需要 Go 1.27.4 或更高版本；没有外部模块。
+需要 Go 1.27.5 或更高版本；没有外部模块。
 
 ```bash
 make build        # 为当前系统构建 bin/serversecuritygo

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/procfs"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
 )
@@ -103,6 +104,10 @@ func (r *Runner) Scan(ctx context.Context, snap *model.Snapshot) {
 	var cache []cached
 	live := filepath.Clean(r.opt.HostRoot) == "/" && filepath.Clean(r.opt.ProcRoot) == "/proc"
 	for _, p := range snap.Processes {
+		if pace.Pause(ctx, 5*time.Millisecond) != nil {
+			incomplete = true
+			break
+		}
 		if p.Kernel || p.Exe == "" {
 			continue
 		}

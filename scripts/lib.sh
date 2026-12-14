@@ -11,7 +11,7 @@ LINK_PATH="/usr/local/bin/${APP_NAME}"
 BACKUP_DIR="/var/backups/${APP_NAME}"
 DATA_DIR="/var/lib/${APP_NAME}"
 # Минимальная версия Go для сборки из исходников (см. go.mod).
-GO_MIN_VERSION=1.27.4
+GO_MIN_VERSION=1.27.5
 
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -39,17 +39,18 @@ detect_arch() {
 # latest_tag печатает тег последнего релиза или пустую строку.
 latest_tag() {
   curl -fsSL --max-time 20 "https://api.github.com/repos/${REPO_SLUG}/releases/latest" 2>/dev/null \
-    | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' || true
+    | sed -nE 's/.*"tag_name": *"([^"]+)".*/\1/p' | sed -n '1p' || true
 }
 
 # have_go проверяет, что установлен Go нужной версии.
 have_go() {
   command -v go >/dev/null 2>&1 || return 1
-  local v major minor patch
+  local v major minor patch min_major min_minor min_patch
+  IFS=. read -r min_major min_minor min_patch <<< "$GO_MIN_VERSION"
   v="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" || return 1
   [[ "$v" =~ ^go([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
   major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
-  (( major > 1 || (major == 1 && (minor > 27 || (minor == 27 && patch >= 4))) ))
+  (( major > min_major || (major == min_major && (minor > min_minor || (minor == min_minor && patch >= min_patch))) ))
 }
 
 # build_binary DEST VERSION — собрать из исходников текущего каталога.
@@ -59,9 +60,12 @@ build_binary() {
   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${ver}" -o "$dest" ./cmd/serversecuritygo
 }
 
-# fetch_binary DEST TAG — скачать готовый бинарник релиза и проверить SHA256.
+# fetch_binary DEST TAG — проверить SHA-256 и происхождение до установки и запуска.
 fetch_binary() {
-  local dest="$1" tag="$2" arch tmp asset
+  local dest="$1" tag="$2" arch tmp asset digest checksum
+  digest="$(git rev-parse --verify HEAD)" || die "Не удалось определить коммит сборки"
+  [[ "$digest" =~ ^[0-9a-f]{40}$ ]] || die "Некорректный идентификатор коммита"
+  command -v gh >/dev/null 2>&1 || die "Для проверки подписи нужен GitHub CLI (gh attestation verify) или Go ${GO_MIN_VERSION}+ для сборки."
   arch="$(detect_arch)"
   asset="${APP_NAME}-linux-${arch}"
   tmp="$(mktemp -d)"
@@ -70,8 +74,16 @@ fetch_binary() {
     || { rm -rf "$tmp"; die "не удалось скачать ${asset} для ${tag}"; }
   curl -fsSL --max-time 60 -o "${tmp}/SHA256SUMS" "https://github.com/${REPO_SLUG}/releases/download/${tag}/SHA256SUMS" \
     || { rm -rf "$tmp"; die "не удалось скачать SHA256SUMS"; }
-  ( cd "$tmp" && grep " ${asset}\$" SHA256SUMS | sha256sum -c --status ) \
+  checksum="$(sha256sum "$tmp/$asset")" || { rm -rf "$tmp"; die "Не удалось вычислить SHA-256"; }
+  grep -Fxq "${checksum%% *}  $asset" "$tmp/SHA256SUMS" \
     || { rm -rf "$tmp"; die "контрольная сумма ${asset} не совпадает — файл повреждён или подменён"; }
+  if ! curl -fsSL --max-time 60 -o "$tmp/provenance.json" "https://github.com/$REPO_SLUG/releases/download/$tag/provenance.json" ||
+    ! gh attestation verify "$tmp/$asset" --bundle "$tmp/provenance.json" --repo "$REPO_SLUG" \
+      --signer-workflow "$REPO_SLUG/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
+      --source-digest "$digest" --deny-self-hosted-runners; then
+    rm -rf "$tmp"
+    die "Не удалось подтвердить происхождение $asset для $tag"
+  fi
   install -m 0755 "${tmp}/${asset}" "$dest"
   rm -rf "$tmp"
 }
@@ -87,7 +99,9 @@ obtain_binary() {
   else
     die "релизов пока нет, а Go ${GO_MIN_VERSION}+ не установлен — собрать нечем"
   fi
-  "$dest" version >/dev/null || die "новый бинарник не запускается"
+  local reported
+  reported="$("$dest" version)" || die "новый бинарник не запускается"
+  [[ -z "$tag" || "$reported" == "$APP_NAME $tag ("* ]] || die "Версия программы не соответствует $tag"
 }
 
 # listen_addr печатает адрес панели из .env (по умолчанию 127.0.0.1:8090).

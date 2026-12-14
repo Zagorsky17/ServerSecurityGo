@@ -17,6 +17,7 @@ import (
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
 )
 
@@ -230,6 +231,9 @@ func (c *Checker) Sweep(ctx context.Context) (result error) {
 		c.checked = end - 1
 		c.mu.Unlock()
 		if end < maxPID {
+			if err := pace.Pause(ctx, c.batchPause*2); err != nil {
+				return err
+			}
 			if err := pause(ctx, c.batchPause); err != nil {
 				return err
 			}
@@ -256,3 +260,5 @@ func (c *Checker) Run(ctx context.Context) {
 		}
 	}
 }
+
+func (c *Checker) Interval() time.Duration { return c.opt.Interval }

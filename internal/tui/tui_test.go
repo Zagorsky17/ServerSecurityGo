@@ -73,7 +73,12 @@ func newTestAppLang(t *testing.T, w, h int, lang i18n.Lang) (*App, *bytes.Buffer
 	out := &bytes.Buffer{}
 	a := New(Options{Source: src, Out: out, Lang: lang})
 	a.w, a.h = w, h
-	a.load()
+	// Тесты представления подменяют данные отдельных панелей в одном снимке.
+	a.data, err = src.Fetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.rebuild()
 	return a, out
 }
 
@@ -1056,7 +1061,7 @@ func TestMetricsPanel(t *testing.T) {
 	}
 	// В «Сводке» — строка «Ресурсы» с текущими значениями.
 	press(a, r('1'))
-	if sv := screen(a); !strings.Contains(sv, "Ресурсы") || !strings.Contains(sv, "Steal") {
+	if sv := screen(a); !strings.Contains(sv, "Ресурсы") || !strings.Contains(sv, "steal") {
 		t.Errorf("в сводке нет строки ресурсов:\n%s", sv)
 	}
 	press(a, r('0'), Key{Kind: KeyTab})
@@ -1080,6 +1085,7 @@ func TestMetricsPanel(t *testing.T) {
 	if !strings.Contains(screen(a), "Метрики") {
 		t.Error("панель метрик исчезла")
 	}
+	a.focusPanel(pSys)
 	found := false
 	for _, f := range a.data.System {
 		if f.ID == "disk_almost_full" {
@@ -1137,6 +1143,7 @@ func TestNetLoadPanel(t *testing.T) {
 	if trusted == "" {
 		t.Error("доверенный источник не помечен")
 	}
+	a.focusPanel(pSys)
 	for _, f := range a.data.System {
 		if f.Path == trusted {
 			t.Errorf("признак по доверенному источнику: %+v", f)
@@ -1148,6 +1155,7 @@ func TestNetLoadPanel(t *testing.T) {
 		t.Errorf("в сводке нет строки сети:\n%s", sv)
 	}
 	// Признаки сетевой нагрузки попали в системные находки.
+	a.focusPanel(pSys)
 	var ids []string
 	for _, f := range a.data.System {
 		if strings.HasPrefix(f.ID, "net_") {
@@ -1231,5 +1239,28 @@ func TestUFWPanelAndPIDTiming(t *testing.T) {
 	a.focusPanel(pStatus)
 	if text = screen(a); !strings.Contains(text, "00:02:15") || !strings.Contains(text, "00:05:40") {
 		t.Fatal("PID timers missing from overview")
+	}
+}
+
+func TestLocalActivePanel(t *testing.T) {
+	a, _ := newTestApp(t, 140, 40)
+	a.load()
+	d := a.data
+	if len(d.Procs) == 0 || d.System != nil || d.Audit != nil || d.Metrics != nil || !a.hasMetrics() {
+		t.Fatal("unexpected work on first panel")
+	}
+	a.load()
+	if a.data != d {
+		t.Fatal("unchanged process list rebuilt")
+	}
+	for _, p := range []panelID{pNet, pPorts, pUFW, pF2B, pMetrics, pHist, pSys, pAudit, pLoad, pProcs, pStatus, pSusp} {
+		a.focusPanel(p)
+		if a.err != nil || a.data.panel != p || p != pStatus && a.count(p) == 0 {
+			t.Fatalf("panel %v not loaded: %v", p, a.err)
+		}
+		if p != pSusp && p != pProcs && a.data.Procs != nil {
+			t.Fatalf("unexpected processes on %v", p)
+		}
+		a.render()
 	}
 }

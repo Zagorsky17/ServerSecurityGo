@@ -441,10 +441,11 @@ type Fail2banEvent struct {
 // Installed = false — fail2ban на сервере нет, остальные поля пусты, и
 // интерфейсы раздел не показывают.
 type Fail2banReport struct {
-	Installed bool   `json:"installed"`
-	Running   bool   `json:"running"`
-	PID       int    `json:"pid,omitempty"`
-	Version   string `json:"version,omitempty"` // из журнала: «Starting Fail2ban v1.0.2»
+	Time      time.Time `json:"time,omitzero"`
+	Installed bool      `json:"installed"`
+	Running   bool      `json:"running"`
+	PID       int       `json:"pid,omitempty"`
+	Version   string    `json:"version,omitempty"` // из журнала: «Starting Fail2ban v1.0.2»
 	// LogTarget — logtarget из fail2ban.conf (путь, SYSTEMD-JOURNAL, SYSLOG...).
 	LogTarget string `json:"logTarget,omitempty"`
 	// LogFiles — прочитанные файлы журнала (с ротированными).
@@ -510,6 +511,8 @@ type SourceLoad struct {
 // NetLoadCounters — скорости счётчиков ядра (в секунду) и мгновенные
 // значения на момент замера.
 type NetLoadCounters struct {
+	Time    time.Time `json:"time"`
+	Missing []string  `json:"missing,omitempty"`
 	// Скорости (в секунду).
 	CookiesSent     float64 `json:"cookiesSent"`
 	CookiesRecv     float64 `json:"cookiesRecv"`
@@ -560,6 +563,7 @@ type ConntrackInfo struct {
 // NetLoadReport — сетевая нагрузка и признаки атаки. Только наблюдение:
 // приложение ничего не блокирует и не меняет правила firewall.
 type NetLoadReport struct {
+	Incomplete bool            `json:"incomplete,omitempty"`
 	Time       time.Time       `json:"time"`
 	Listen     []PortLoad      `json:"listen"`
 	TopSources []SourceLoad    `json:"topSources"`
@@ -667,7 +671,7 @@ type Event struct {
 // Incomplete показывает, что отсутствие находок нельзя считать результатом полной проверки.
 func (f SystemFinding) Incomplete() bool {
 	switch f.ID {
-	case "advanced_process_pending", "promisc_unavailable", "advanced_pending", "advanced_unavailable", "packet_inventory_unavailable", "ports_baseline_unavailable", "fs_inventory_pending", "fs_inventory_unavailable", "self_check_unavailable", "persistence_unavailable", "container_unavailable", "package_ownership_unavailable", "rootkit_unavailable", "rootkit_sweep_pending", "integrity_pending", "integrity_unavailable", "integrity_unverified":
+	case "network_inventory_unavailable", "advanced_process_pending", "promisc_unavailable", "advanced_pending", "advanced_unavailable", "packet_inventory_unavailable", "ports_baseline_unavailable", "fs_inventory_pending", "fs_inventory_unavailable", "self_check_unavailable", "persistence_unavailable", "container_unavailable", "package_ownership_unavailable", "rootkit_unavailable", "rootkit_sweep_pending", "integrity_pending", "integrity_unavailable", "integrity_unverified":
 		return true
 	}
 	return false

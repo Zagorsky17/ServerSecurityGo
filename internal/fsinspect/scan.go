@@ -18,6 +18,7 @@ import (
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/integrity"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/model"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
 )
 
@@ -175,6 +176,10 @@ func Scan(ctx context.Context, opt Options) *model.FileInventory {
 		}
 		r.Scanned++
 		if r.Scanned%100 == 0 {
+			if pace.Pause(ctx, 200*time.Second/time.Duration(o.Rate)) != nil {
+				r.Incomplete = true
+				return
+			}
 			pause := time.Duration(r.Scanned)*time.Second/time.Duration(o.Rate) - time.Since(start)
 			if pause > 0 {
 				timer := time.NewTimer(pause)

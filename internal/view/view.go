@@ -9,6 +9,7 @@ package view
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/history"
@@ -190,22 +191,45 @@ func BuildTree(snap *model.Snapshot) []*TreeNode {
 }
 
 // Status — сводное состояние для заголовка интерфейса.
+type SourceState struct {
+	Name       i18n.Msg  `json:"name"`
+	Time       time.Time `json:"time"`
+	Stale      bool      `json:"stale"`
+	Incomplete bool      `json:"incomplete"`
+}
+
+type Panels struct {
+	Logins   bool `json:"logins"`
+	Timeline bool `json:"timeline"`
+	Learning bool `json:"learning"`
+	Changes  bool `json:"changes"`
+}
+
+type PortBrief struct {
+	Firewall model.FirewallInfo `json:"firewall"`
+	Addrs    []model.IfaceAddr  `json:"addrs"`
+}
+
 type Status struct {
-	Version        string         `json:"version"`
-	Auth           bool           `json:"auth"`
-	CSRF           string         `json:"csrf"`
-	Demo           bool           `json:"demo"`
-	Interval       float64        `json:"interval"`
-	Stale          bool           `json:"stale"`
-	Ready          bool           `json:"ready"`
-	Time           time.Time      `json:"time"`
-	Seq            uint64         `json:"seq"`
-	DurationMs     int64          `json:"durationMs"`
-	Host           model.HostInfo `json:"host"`
-	Stats          model.Stats    `json:"stats"`
-	Warnings       []i18n.Msg     `json:"warnings"`
-	SystemFindings int            `json:"systemFindings"`
-	Audit          AuditBrief     `json:"audit"`
+	Ports          *PortBrief      `json:"ports,omitempty"`
+	Panels         *Panels         `json:"panels,omitempty"`
+	Sources        []SourceState   `json:"sources,omitempty"`
+	Journal        history.Journal `json:"journal"`
+	Version        string          `json:"version"`
+	Auth           bool            `json:"auth"`
+	CSRF           string          `json:"csrf"`
+	Demo           bool            `json:"demo"`
+	Interval       float64         `json:"interval"`
+	Stale          bool            `json:"stale"`
+	Ready          bool            `json:"ready"`
+	Time           time.Time       `json:"time"`
+	Seq            uint64          `json:"seq"`
+	DurationMs     int64           `json:"durationMs"`
+	Host           model.HostInfo  `json:"host"`
+	Stats          model.Stats     `json:"stats"`
+	Warnings       []i18n.Msg      `json:"warnings"`
+	SystemFindings int             `json:"systemFindings"`
+	Audit          AuditBrief      `json:"audit"`
 	// Fail2ban — есть, только если fail2ban установлен: по этому полю
 	// интерфейсы показывают или скрывают раздел.
 	Fail2ban *Fail2banBrief `json:"fail2ban,omitempty"`
@@ -237,8 +261,12 @@ func BuildStatus(st Status, snap *model.Snapshot) Status {
 	st.Seq = snap.Seq
 	st.DurationMs = snap.Duration.Milliseconds()
 	st.Host = snap.Host
+	if x := snap.Exposure; x != nil {
+		st.Ports = &PortBrief{Firewall: x.Firewall, Addrs: x.Addrs}
+	}
 	st.Stats = snap.Stats
-	st.Warnings = snap.Warnings
+	st.Warnings = snap.Warnings[:len(snap.Warnings):len(snap.Warnings)]
+	st.Panels = &Panels{Logins: snap.Auth != nil, Timeline: snap.Auth != nil || snap.Recent != nil, Learning: snap.Learning != nil}
 	for _, f := range snap.System {
 		if f.Risk >= model.RiskLow {
 			st.SystemFindings++
@@ -264,6 +292,67 @@ func BuildStatus(st Status, snap *model.Snapshot) Status {
 		st.Net = b
 	}
 	return st
+}
+
+// CheckSources сравнивает каждый источник с его собственным периодом.
+func (st *Status) CheckSources(snap *model.Snapshot, auditInterval, inventoryInterval time.Duration) {
+	if snap == nil {
+		return
+	}
+	interval := time.Duration(st.Interval * float64(time.Second))
+	add := func(name i18n.Msg, at time.Time, stale, partial bool) {
+		st.Sources = append(st.Sources, SourceState{Name: name, Time: at, Stale: stale, Incomplete: partial})
+		if at.IsZero() {
+			st.Warnings = append(st.Warnings, i18n.T("warn.source_wait", name))
+		} else if stale {
+			st.Warnings = append(st.Warnings, i18n.T("warn.source_old", name, at.Format(time.RFC3339)))
+		} else if partial {
+			st.Warnings = append(st.Warnings, i18n.T("warn.source_partial", name))
+		}
+	}
+	old := func(at time.Time, d time.Duration) bool { return d > 0 && time.Since(at) > 3*d }
+	add(i18n.T("tui.panel.procs"), snap.Time, st.Stale, false)
+	if x := snap.Exposure; x != nil {
+		add(i18n.T("tui.panel.ports"), snap.Time, st.Stale, x.Incomplete)
+	}
+	if x := snap.NetLoad; x != nil {
+		add(i18n.T("tui.panel.netload"), x.Time, old(x.Time, interval), x.Incomplete || x.Truncated)
+		if !x.Counters.Time.IsZero() {
+			add(i18n.T("tui.h.net_counters"), x.Counters.Time, old(x.Counters.Time, interval) && st.Metrics != nil && st.Metrics.Stale, false)
+		}
+	}
+	if x := snap.Auth; x != nil {
+		add(i18n.T("web.tab.logins"), x.Time, old(x.Time, max(interval, time.Minute)), x.Incomplete)
+	}
+	if x := snap.Fail2ban; x != nil && x.Installed {
+		add(i18n.T("tui.panel.f2b"), x.Time, old(x.Time, max(interval, time.Minute)), !x.LogAvailable)
+	}
+	if x := snap.Recent; x != nil {
+		add(i18n.T("tui.source.recent"), x.Time, old(x.Time, time.Hour), x.Incomplete)
+	}
+	if x := snap.Inventory; x != nil {
+		add(i18n.T("tui.source.inventory"), x.Time, old(x.Time, inventoryInterval), x.Incomplete)
+	}
+	if a := st.Audit; a.Enabled {
+		add(i18n.T("tui.panel.audit"), a.Time, old(a.Time, auditInterval), false)
+	}
+	if m := st.Metrics; m != nil {
+		add(i18n.T("tui.panel.metrics"), m.Time, m.Stale, false)
+		if len(m.Missing) > 0 {
+			st.Sources[len(st.Sources)-1].Incomplete = true
+			st.Warnings = append(st.Warnings, i18n.T("warn.metric_missing", strings.Join(m.Missing, ", ")))
+		}
+	}
+}
+
+func (st *Status) CheckJournal(j history.Journal) {
+	st.Journal = j
+	if !j.Enabled {
+		return
+	}
+	if j.WriteError != "" || j.ReadError != "" || j.Lost > 0 || j.Invalid > 0 || j.PendingBytes > 0 {
+		st.Warnings = append(append([]i18n.Msg(nil), st.Warnings...), i18n.T("warn.journal", j.PendingBytes, j.Invalid, j.Lost, j.ReadError, j.WriteError))
+	}
 }
 
 // Fail2ban возвращает отчёт fail2ban снимка: при установленном fail2ban
@@ -425,9 +514,8 @@ type AuditBrief struct {
 	Enabled   bool      `json:"enabled"`
 	Running   bool      `json:"running"`
 	Ready     bool      `json:"ready"`
-	Fail      int       `json:"fail"`
-	Warn      int       `json:"warn"`
-	Time      time.Time `json:"time"`
+	AuditCounts
+	Time time.Time `json:"time"`
 }
 
 // auditOrder — порядок статусов в списке: сначала то, что нужно исправить.
@@ -462,7 +550,7 @@ func BuildAudit(enabled, running bool, interval time.Duration, rep *model.AuditR
 
 // Brief — краткая сводка аудита для Status.
 func (v AuditView) Brief() AuditBrief {
-	return AuditBrief{UpdatedAt: v.UpdatedAt, Enabled: v.Enabled, Running: v.Running, Ready: v.Ready, Fail: v.Summary.Fail, Warn: v.Summary.Warn, Time: v.Time}
+	return AuditBrief{UpdatedAt: v.UpdatedAt, Enabled: v.Enabled, Running: v.Running, Ready: v.Ready, AuditCounts: v.Summary, Time: v.Time}
 }
 
 // BuildAuditBrief — то же, что BuildAudit(...).Brief(), но без копирования
@@ -474,12 +562,7 @@ func BuildAuditBrief(enabled, running bool, rep *model.AuditReport) AuditBrief {
 	}
 	b.Ready, b.Time, b.UpdatedAt = true, rep.Time, rep.UpdatedAt
 	for _, c := range rep.Checks {
-		switch c.Status {
-		case model.AuditFail:
-			b.Fail++
-		case model.AuditWarn:
-			b.Warn++
-		}
+		b.add(c.Status)
 	}
 	return b
 }

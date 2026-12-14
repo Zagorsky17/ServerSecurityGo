@@ -198,7 +198,7 @@ func TestInstallerGoVersion(t *testing.T) {
 	for _, tc := range []struct {
 		v  string
 		ok bool
-	}{{"go1.24.13", false}, {"go1.26.2", false}, {"go1.27.3", false}, {"go1.27.4", true}, {"go1.27.10", true}, {"go1.28.0", true}, {"go1.28rc1", false}, {"devel go1.28", false}, {"garbage", false}} {
+	}{{"go1.24.13", false}, {"go1.26.2", false}, {"go1.27.3", false}, {"go1.27.4", false}, {"go1.27.5", true}, {"go1.27.10", true}, {"go1.28.0", true}, {"go1.28rc1", false}, {"devel go1.28", false}, {"garbage", false}} {
 		t.Run(tc.v, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", `. "$1"; go() { printf '%s\n' "$TEST_GO_VERSION"; }; have_go`, "test", lib)
 			cmd.Env = append(os.Environ(), "TEST_GO_VERSION="+tc.v)
@@ -259,5 +259,49 @@ BIN
 	st, err := os.Stat(filepath.Join(app, ".env"))
 	if err != nil || st.Mode().Perm() != 0600 {
 		t.Fatalf("configuration permissions: %v, %v", st, err)
+	}
+}
+
+func TestReleaseVerificationBeforeExecution(t *testing.T) {
+	lib, err := filepath.Abs("../../scripts/lib.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"valid", "checksum", "signature", "commit", "version", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			cmd := exec.Command("bash", "-c", `
+ set -euo pipefail
+ . "$1"
+ cd "$TMPDIR"
+ have_go(){ return 1; }
+ detect_arch(){ echo amd64; }
+ git(){ [[ "$MODE" != commit ]] && printf '%040d\n' 1; }
+ curl(){
+  local path="$5"
+  case "$path" in
+    */SHA256SUMS)
+      (cd "$(dirname "$path")" && sha256sum serversecuritygo-linux-amd64 > SHA256SUMS)
+      if [[ "$MODE" == checksum ]]; then echo invalid >> "$(dirname "$path")/serversecuritygo-linux-amd64"; fi ;;
+    */provenance.json)
+      [[ "$MODE" != missing ]] || return 1
+      echo '{}' > "$path" ;;
+    *) printf '%s\n' '#!/bin/sh' 'touch executed' 'echo "serversecuritygo v1 (test)"' > "$path" ;;
+  esac
+ }
+ gh(){
+  [[ "$*" == "attestation verify "* && "$*" == *" --bundle "*" --repo $REPO_SLUG --signer-workflow $REPO_SLUG/.github/workflows/release.yml --source-ref refs/tags/$TAG --source-digest 0000000000000000000000000000000000000001 --deny-self-hosted-runners" && "$MODE" != signature ]]
+ }
+ TAG=v1
+ if [[ "$MODE" == version ]]; then TAG=v2; fi
+ obtain_binary "$TMPDIR/new" "$TAG"
+ `, "test", lib)
+			cmd.Env = append(os.Environ(), "MODE="+mode, "PATH="+shellEnv(t), "TMPDIR="+dir)
+			out, err := cmd.CombinedOutput()
+			_, statErr := os.Stat(filepath.Join(dir, "executed"))
+			if (err == nil) != (mode == "valid") || (statErr == nil) != (mode == "valid" || mode == "version") {
+				t.Fatalf("err=%v executed=%v: %s", err, statErr == nil, out)
+			}
+		})
 	}
 }

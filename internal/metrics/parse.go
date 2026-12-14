@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -70,9 +71,15 @@ func ParseStat(data string) (total CPUTimes, cores []CPUTimes) {
 		// «cpu  1 2 3» — итог, «cpu0 1 2 3» — ядро: номер приклеен к имени.
 		idx, vals := -1, f
 		if n, err := strconv.Atoi(f[0]); err == nil && !strings.HasPrefix(rest, " ") {
+			if n < 0 || n >= 65536 {
+				continue
+			}
 			idx, vals = n, f[1:]
 		} else if rest != "" && !strings.HasPrefix(rest, " ") {
 			continue // cpuinfo-подобная строка, не наша
+		}
+		if len(vals) < 4 {
+			continue
 		}
 		var t CPUTimes
 		dst := []*float64{&t.User, &t.Nice, &t.System, &t.Idle, &t.IOWait, &t.IRQ, &t.SoftIRQ, &t.Steal}
@@ -81,7 +88,8 @@ func ParseStat(data string) (total CPUTimes, cores []CPUTimes) {
 				break
 			}
 			n, err := strconv.ParseFloat(v, 64)
-			if err != nil || n < 0 {
+			if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+				t = CPUTimes{}
 				break
 			}
 			*dst[i] = n
@@ -116,7 +124,7 @@ func ParseLoadAvg(s string) (Load, bool) {
 	var l Load
 	for i, dst := range []*float64{&l.One, &l.Five, &l.Fifteen} {
 		v, err := strconv.ParseFloat(f[i], 64)
-		if err != nil || v < 0 {
+		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
 			return Load{}, false
 		}
 		*dst = v
@@ -131,6 +139,7 @@ func ParseLoadAvg(s string) (Load, bool) {
 
 // Mem — значения /proc/meminfo в килобайтах (как в файле).
 type Mem struct {
+	availableKnown, freeKnown, swapKnown, swapFreeKnown          bool
 	Total, Available, Free, Cached, Buffers, SwapTotal, SwapFree uint64
 }
 
@@ -154,10 +163,21 @@ func ParseMeminfo(data string) Mem {
 		}
 		if v, err := strconv.ParseUint(f[0], 10, 64); err == nil {
 			*dst = v
+			switch dst {
+			case &m.Available:
+				m.availableKnown = true
+			case &m.Free:
+				m.freeKnown = true
+			case &m.SwapTotal:
+				m.swapKnown = true
+			case &m.SwapFree:
+				m.swapFreeKnown = true
+			}
 		}
 	}
 	// MemAvailable нет на ядрах до 3.14: грубая замена.
-	if m.Available == 0 {
+	if !m.availableKnown && m.freeKnown {
+		m.availableKnown = true
 		m.Available = m.Free + m.Cached + m.Buffers
 	}
 	return m
@@ -174,12 +194,12 @@ func ParsePressure(data string) (avg10, avg60 float64, ok bool) {
 		for _, kv := range strings.Fields(rest) {
 			k, v, _ := strings.Cut(kv, "=")
 			n, err := strconv.ParseFloat(v, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 100 {
 				continue
 			}
 			switch k {
 			case "avg10":
-				avg10, ok = n, true
+				avg10 = n
 			case "avg60":
 				avg60, ok = n, true
 			}
@@ -301,7 +321,7 @@ func ParseUptime(s string) float64 {
 		return 0
 	}
 	v, err := strconv.ParseFloat(f[0], 64)
-	if err != nil || v < 0 {
+	if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
 	}
 	return v

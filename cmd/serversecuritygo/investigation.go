@@ -94,6 +94,7 @@ func runInvestigation(kind string, args []string) (int, error) {
 			h, _ := history.Open(history.Options{})
 			pfs := procfs.New(cfg.ProcRoot, cfg.HostRoot)
 			pfs.MaxFiles = cfg.MaxFiles
+			pfs.MaxSockets = cfg.NetMaxSockets
 			rk := rootkit.New(rootkit.Options{ProcRoot: cfg.ProcRoot, HostRoot: cfg.HostRoot, StateDir: cfg.DataDir, ReadOnly: true, Interval: cfg.RootkitInterval})
 			ir := integrityRunner(cfg, det, true)
 			fi := fileInventory(cfg, true)

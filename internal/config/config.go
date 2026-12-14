@@ -89,8 +89,7 @@ type Config struct {
 	NetTrustedNets []netip.Prefix
 	// NetTrustedRaw — те же сети, как их задал владелец.
 	NetTrustedRaw []string
-	// NetMaxSockets — предел числа сокетов на одно сетевое пространство
-	// имён при разборе таблиц.
+	// NetMaxSockets — общий предел числа сокетов на один скан.
 	NetMaxSockets int
 	// LogDays — глубина разбора журналов аутентификации и fail2ban (SSG_AUTH_LOG_DAYS).
 	LogDays int

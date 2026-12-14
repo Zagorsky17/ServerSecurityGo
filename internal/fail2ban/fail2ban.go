@@ -109,7 +109,7 @@ func (c *Collector) Build(in Input) (*model.Fail2banReport, []model.SystemFindin
 		return &model.Fail2banReport{}, nil
 	}
 	from := in.Now.Add(-time.Duration(in.Days) * 24 * time.Hour).Truncate(time.Hour)
-	rep := &model.Fail2banReport{Installed: true, Running: pid != 0, PID: pid, Days: in.Days, From: from}
+	rep := &model.Fail2banReport{Time: in.Now, Installed: true, Running: pid != 0, PID: pid, Days: in.Days, From: from}
 	sc := readServerConfig(in.HostRoot)
 	rep.LogTarget = sc.LogTarget
 	jc := readJails(in.HostRoot)

@@ -233,5 +233,8 @@ func (s *Sample) values() map[string]float64 {
 	if p := s.PSI; p != nil {
 		v[KeyPSICPU], v[KeyPSIMem], v[KeyPSIIO] = p.CPU, p.Mem, p.IO
 	}
+	for _, k := range s.Missing {
+		delete(v, k)
+	}
 	return v
 }

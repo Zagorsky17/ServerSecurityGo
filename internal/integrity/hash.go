@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Zagorsky17/ServerSecurityGo/internal/i18n"
+	"github.com/Zagorsky17/ServerSecurityGo/internal/pace"
 	"github.com/Zagorsky17/ServerSecurityGo/internal/safefile"
 )
 
@@ -50,6 +51,11 @@ func (b *readerBudget) hash(ctx context.Context, root *os.Root, name string) (di
 			md.Write(buf[:n])
 			sha.Write(buf[:n])
 			b.bytes += int64(n)
+			if b.bytes>>20 != (b.bytes-int64(n))>>20 {
+				if err := pace.Pause(ctx, 100*time.Millisecond); err != nil {
+					return out, err
+				}
+			}
 			if b.rate > 0 {
 				if err := wait(ctx, time.Until(b.start.Add(time.Duration(float64(b.bytes)/float64(b.rate)*float64(time.Second))))); err != nil {
 					return out, err
